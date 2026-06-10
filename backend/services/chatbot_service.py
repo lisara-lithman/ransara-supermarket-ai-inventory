@@ -1,6 +1,7 @@
 import os
 import itertools
-import time  # <-- Added this for the retry delay
+import time
+from concurrent.futures import ThreadPoolExecutor
 from google import genai
 from google.genai import types
 from dotenv import load_dotenv
@@ -24,6 +25,9 @@ clients = [genai.Client(api_key=key) for key in valid_keys]
 
 # 3. Create an infinite round-robin cycle (Client 1 -> Client 2 -> Client 1...)
 client_pool = itertools.cycle(clients)
+
+# 4. Thread pool for running blocking Gemini calls off the event loop
+_executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="gemini")
 
 def get_dynamic_catalog():
     db = SessionLocal()
@@ -49,7 +53,6 @@ def get_dynamic_catalog():
     finally:
         db.close()
 
-# 4. Define our smarter store rules generator
 def get_system_prompt():
     return f"""
 You are a friendly and helpful AI assistant for Ransara Supermarket.
@@ -65,19 +68,15 @@ YOUR RULES:
 5. OFF-TOPIC: ONLY if the user asks about completely unrelated topics (like cars, politics, or coding), reply EXACTLY with: "I can only help with supermarket related questions."
 """
 
-# --- NEW: Auto-Retry Logic Added Here ---
-def generate_ai_response(message: str) -> str:
-    # Check if we have any valid clients
+def _call_gemini_blocking(message: str) -> str:
+    """Blocking Gemini call — runs inside a thread pool to avoid blocking the event loop."""
     if not valid_keys:
         return "I apologize, but the chatbot service is currently unavailable. Please set GEMINI_API_KEY or GEMINI_API_KEYS in your environment variables."
-    
+
     max_retries = 3
-    
     for attempt in range(max_retries):
         try:
-            # Get the next available client from the rotating pool
             current_client = next(client_pool)
-
             response = current_client.models.generate_content(
                 model='gemini-2.5-flash',
                 contents=message,
@@ -87,15 +86,21 @@ def generate_ai_response(message: str) -> str:
                 )
             )
             return response.text
-            
         except Exception as e:
             error_msg = str(e)
-            # If Google is busy (503) and we haven't run out of retries, wait and try again
             if "503" in error_msg and attempt < (max_retries - 1):
                 print(f"Google servers busy. Retrying in 2 seconds... (Attempt {attempt + 1}/{max_retries})")
                 time.sleep(2)
-                continue # Loops back to the top and tries again
-            
-            # If it's a different error, or we failed 3 times, show the fallback message
+                continue
             print(f"Gemini API Error (Attempt {attempt + 1}): {e}")
             return "Sorry, I am having trouble connecting to my brain right now. My brain isn't braining....."
+
+def generate_ai_response(message: str) -> str:
+    """Submit the blocking Gemini call to the thread pool and wait for the result.
+
+    FastAPI runs sync endpoint functions in their own thread already, so
+    submitting to our executor and calling result() is safe and avoids
+    double-blocking the main event loop.
+    """
+    future = _executor.submit(_call_gemini_blocking, message)
+    return future.result()

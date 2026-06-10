@@ -205,7 +205,24 @@ def add_stock_batch(batch: StockBatchCreate, db: Session = Depends(get_db), user
     db.add(db_batch)
     db.commit()
     db.refresh(db_batch)
+
+    # Log the new stock receipt as a history entry so it shows in the Stock Change Log
+    initial_changes = json.dumps({
+        "batch_number": {"old": "—", "new": str(db_batch.batch_number)},
+        "quantity_received": {"old": "0", "new": str(db_batch.current_quantity)},
+        "buying_price": {"old": "—", "new": str(db_batch.buying_price)},
+        "retail_price": {"old": "—", "new": str(db_batch.retail_price)},
+    })
+    history_record = StockBatchEditHistory(
+        batch_id=db_batch.id,
+        edited_by=user_id,
+        changes=initial_changes
+    )
+    db.add(history_record)
+    db.commit()
+
     return db_batch
+
 
 @router.put("/batches/{batch_id}", response_model=StockBatchResponse)
 def update_stock_batch(batch_id: int, batch_update: StockBatchUpdate, db: Session = Depends(get_db), user_id: int = Depends(get_current_user)):

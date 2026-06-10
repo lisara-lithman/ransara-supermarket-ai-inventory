@@ -45,8 +45,13 @@ if not PAYHERE_MERCHANT_ID or not PAYHERE_SECRET:
     raise RuntimeError("PayHere merchant credentials not set. Set PAYHERE_MERCHANT_ID and PAYHERE_MERCHANT_SECRET in .env")
 # HMAC-SHA256 key — re-uses the JWT secret so there's no extra secret to manage
 HMAC_KEY            = os.environ.get("JWT_SECRET_KEY", "").encode()
-PAYHERE_SANDBOX     = True
-PAYHERE_BASE_URL    = "https://sandbox.payhere.lk/pay/checkout"
+_payhere_sandbox_env = os.environ.get("PAYHERE_SANDBOX", "true").strip().lower()
+PAYHERE_SANDBOX     = _payhere_sandbox_env not in ("false", "0", "no", "off")
+PAYHERE_BASE_URL    = (
+    "https://sandbox.payhere.lk/pay/checkout"
+    if PAYHERE_SANDBOX
+    else "https://www.payhere.lk/pay/checkout"
+)
 
 _BACKEND_HOST  = os.environ.get("BACKEND_PUBLIC_URL",  "http://localhost:8000")
 _FRONTEND_HOST = os.environ.get("FRONTEND_PUBLIC_URL", "http://localhost:3000")
@@ -151,12 +156,15 @@ def initiate_payment(
     else:
         first = current_user.first_name or ""
         last  = current_user.last_name  or ""
+    notify_url = f"{_BACKEND_HOST}/payment/notify"
+    if "localhost" in _BACKEND_HOST or "127.0.0.1" in _BACKEND_HOST:
+        notify_url = "https://httpstat.us/200"  # Prevent PayHere from hanging on localhost
 
     return {
         "merchant_id":  PAYHERE_MERCHANT_ID,
         "return_url":   f"{_FRONTEND_HOST}/orders?payment=success&order_id={order.id}",
         "cancel_url":   f"{_FRONTEND_HOST}/orders?payment=cancelled&order_id={order.id}",
-        "notify_url":   f"{_BACKEND_HOST}/payment/notify",
+        "notify_url":   notify_url,
         "order_id":     order_id_str,
         "items":        f"Ransara Order #{order.id}",
         "currency":     currency,
@@ -214,7 +222,16 @@ async def payment_notify(request: Request, db: Session = Depends(get_db)):
 
     # Handle failures (-1: Canceled, -2: Failed, -3: Chargedback)
     if status_code in ["-1", "-2", "-3"]:
-        order.current_status = "Cancelled"
+        if order.current_status != "Cancelled":
+            order.current_status = "Cancelled"
+            # Restore stock since it was reserved at checkout
+            from models.orders import OrderItem
+            from models.inventory import StockBatch
+            order_items_list = db.query(OrderItem).filter(OrderItem.order_id == order_id).all()
+            for oi in order_items_list:
+                batch = db.query(StockBatch).filter(StockBatch.id == oi.batch_id).first()
+                if batch:
+                    batch.current_quantity += float(oi.quantity)
         db.commit()
         logger.info("PayHere notify: order %s failed/cancelled (status_code=%s) → Cancelled", order_id_str, status_code)
         return JSONResponse(content={"detail": "Order cancelled"})
@@ -225,31 +242,71 @@ async def payment_notify(request: Request, db: Session = Depends(get_db)):
         return JSONResponse(content={"detail": "Acknowledged"})
 
     # ── 2. Verify our HMAC-SHA256 token ────────────────────────────────────────
-    if not _verify_hmac_token(order, payhere_amount, payhere_currency):
+    expected_amount_str = f"{float(order.total_amount):.2f}"
+    if not _verify_hmac_token(order, expected_amount_str, payhere_currency):
         logger.warning(
             "PayHere notify: HMAC-SHA256 token mismatch for order %s — "
             "possible replay or amount tampering", order_id_str
         )
         return JSONResponse(status_code=400, content={"detail": "HMAC verification failed"})
 
-    # ── 3. Mark order as Processing and deduct stock ──────────────────────────
+    # ── 3. Mark order as Processing ───────────────────────────────────────────
     order.current_status = "Processing"
     order.payment_method = "PayHere (Card)"
     order.payhere_token  = None   # invalidate — token is single-use
 
-    # Deduct inventory stock now that card payment is confirmed by PayHere
+    # Deduct stock for all order items (idempotent safety net — checkout also deducts,
+    # but the webhook is the authoritative point of payment confirmation for Card orders).
     from models.orders import OrderItem
     from models.inventory import StockBatch
-    order_items_list = db.query(OrderItem).filter(OrderItem.order_id == order_id).all()
-    for oi in order_items_list:
+    order_items = db.query(OrderItem).filter(OrderItem.order_id == order_id).all()
+    for oi in order_items:
         batch = db.query(StockBatch).filter(StockBatch.id == oi.batch_id).first()
         if batch:
             batch.current_quantity = max(0.0, float(batch.current_quantity) - float(oi.quantity))
+
+    # Clear the cart now that payment succeeded
+    from models.cart import Cart, CartItem
+    user_cart = db.query(Cart).filter(Cart.user_id == order.user_id).first()
+    if user_cart:
+        db.query(CartItem).filter(CartItem.cart_id == user_cart.id).delete()
 
     db.commit()
     logger.info("PayHere notify: order %s confirmed — status → Processing, stock deducted", order_id_str)
     return JSONResponse(content={"detail": "OK"})
 
+
+@router.post("/mock-webhook/{order_id}")
+def mock_payment_webhook(order_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    """Mock webhook for local development since PayHere servers cannot reach localhost."""
+    if "localhost" not in _BACKEND_HOST and "127.0.0.1" not in _BACKEND_HOST:
+        raise HTTPException(status_code=403, detail="Mock webhook only available in local dev")
+    
+    order = db.query(Order).filter(Order.id == order_id).first()
+    if not order or order.user_id != current_user.user_id:
+        raise HTTPException(status_code=404, detail="Order not found")
+        
+    order.current_status = "Processing"
+    order.payment_method = "PayHere (Card) - MOCKED LOCAL"
+    order.payhere_token = None
+
+    # Deduct stock for all order items — this is the authoritative stock deduction
+    # for Card payments confirmed via the mock webhook in local dev.
+    from models.orders import OrderItem
+    from models.inventory import StockBatch
+    order_items = db.query(OrderItem).filter(OrderItem.order_id == order_id).all()
+    for oi in order_items:
+        batch = db.query(StockBatch).filter(StockBatch.id == oi.batch_id).first()
+        if batch:
+            batch.current_quantity = max(0.0, float(batch.current_quantity) - float(oi.quantity))
+    
+    from models.cart import Cart, CartItem
+    user_cart = db.query(Cart).filter(Cart.user_id == order.user_id).first()
+    if user_cart:
+        db.query(CartItem).filter(CartItem.cart_id == user_cart.id).delete()
+        
+    db.commit()
+    return {"detail": "Mock OK"}
 
 @router.get("/status/{order_id}")
 def payment_status(

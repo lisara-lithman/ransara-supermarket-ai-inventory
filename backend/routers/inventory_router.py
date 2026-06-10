@@ -9,7 +9,7 @@ import os
 from sqlalchemy import func
 from models.feedback import Feedback
 from models.feedback_product import FeedbackProduct
-from routers.auth_router import get_current_user
+from routers.auth_router import get_current_user, require_admin
 from models.user import User
 
 class CategoryCreate(BaseModel):
@@ -43,7 +43,7 @@ def get_categories(db: Session = Depends(get_db)):
     return db.query(Category).all()
 
 @router.post("/categories")
-def create_category(cat: CategoryCreate, db: Session = Depends(get_db)):
+def create_category(cat: CategoryCreate, db: Session = Depends(get_db), _admin=Depends(require_admin)):
     new_cat = Category(name=cat.name, description=cat.description, discount_percentage=cat.discount_percentage)
     db.add(new_cat)
     db.commit()
@@ -51,15 +51,15 @@ def create_category(cat: CategoryCreate, db: Session = Depends(get_db)):
     return new_cat
 
 @router.get("/products")
-def get_products(skip: int = 0, limit: int = 100, db: Session = Depends(get_db)):
-    products = db.query(Product).offset(skip).limit(limit).all()
+def get_products(skip: int = 0, limit: int = 10000, db: Session = Depends(get_db)):
+    products = db.query(Product).order_by(Product.id.desc()).offset(skip).limit(limit).all()
     results = []
     for p in products:
         # Get active batch or first
         batch = next((b for b in p.batches if b.current_quantity > 0), None)
         if not batch and p.batches:
             batch = p.batches[0]
-            
+
         p_dict = {
             "id": p.id,
             "sku": p.sku,
@@ -73,9 +73,122 @@ def get_products(skip: int = 0, limit: int = 100, db: Session = Depends(get_db))
             "category_ids": [c.id for c in p.categories],
             "buying_price": float(batch.buying_price) if batch else 0.0,
             "retail_price": float(batch.retail_price) if batch else 0.0,
-            "current_quantity": float(batch.current_quantity) if batch else 0.0
+            "current_quantity": float(batch.current_quantity) if batch else 0.0,
+            "has_batch": batch is not None,
+            "low_stock_threshold": float(p.low_stock_threshold) if p.low_stock_threshold is not None else 10.0,
         }
         results.append(p_dict)
+    return results
+
+@router.get("/stock-history")
+def get_stock_history(db: Session = Depends(get_db), _admin=Depends(require_admin)):
+    """Returns all stock change history records with product and batch info."""
+    from models.inventory import StockBatchEditHistory, StockBatch, Product
+    history = db.query(
+        StockBatchEditHistory.id,
+        StockBatchEditHistory.batch_id,
+        StockBatchEditHistory.edited_by,
+        StockBatchEditHistory.changes,
+        StockBatchEditHistory.timestamp,
+        StockBatch.batch_number,
+        Product.product_name,
+        Product.sku.label("product_sku")
+    ).join(StockBatch, StockBatchEditHistory.batch_id == StockBatch.id)\
+     .join(Product, StockBatch.product_id == Product.id)\
+     .order_by(StockBatchEditHistory.timestamp.desc()).all()
+    
+    return [dict(h._mapping) for h in history]
+
+@router.post("/backfill-history")
+def backfill_batch_history(db: Session = Depends(get_db), _admin=Depends(require_admin)):
+    """Creates history entries for batches that have none (one-time backfill)."""
+    # Find all batches that have no history entry at all
+    batches_without_history = (
+        db.query(StockBatch)
+        .outerjoin(StockBatchEditHistory, StockBatch.id == StockBatchEditHistory.batch_id)
+        .filter(StockBatchEditHistory.id == None)
+        .all()
+    )
+
+    created = 0
+    for batch in batches_without_history:
+        change_summary = (
+            f"quantity: 0 -> {batch.current_quantity}, "
+            f"retail_price: 0 -> {batch.retail_price}, "
+            f"buying_price: 0 -> {batch.buying_price} "
+            f"[Reason: New Batch Received]"
+        )
+        history = StockBatchEditHistory(
+            batch_id=batch.id,
+            edited_by=_admin.user_id,
+            changes=change_summary,
+        )
+        db.add(history)
+        created += 1
+
+    db.commit()
+    return {"backfilled": created}
+
+@router.get("/low-stock")
+def get_low_stock_products(db: Session = Depends(get_db), _admin=Depends(require_admin)):
+    """Returns all products whose current stock is below their low_stock_threshold."""
+    products = db.query(Product).order_by(Product.id.desc()).all()
+    results = []
+    for p in products:
+        batch = next((b for b in p.batches if b.current_quantity > 0), None)
+        if not batch and p.batches:
+            batch = p.batches[0]
+        current_qty = float(batch.current_quantity) if batch else 0.0
+        threshold = float(p.low_stock_threshold) if p.low_stock_threshold is not None else 10.0
+        if current_qty < threshold:
+            results.append({
+                "id": p.id,
+                "sku": p.sku,
+                "product_name": p.product_name,
+                "image_url": p.image_url,
+                "unit_of_measure": p.unit_of_measure,
+                "category_name": p.categories[0].name if p.categories else "General",
+                "current_quantity": current_qty,
+                "low_stock_threshold": threshold,
+                "shortage": max(0.0, threshold - current_qty),
+            })
+    return results
+
+def get_by_category(
+    category: str,
+    exclude_id: int = None,
+    limit: int = 5,
+    db: Session = Depends(get_db)
+):
+    """Returns up to `limit` in-stock products from the same category, excluding one product."""
+    products = db.query(Product).limit(1000).all()
+    results = []
+    for product in products:
+        if exclude_id and product.id == exclude_id:
+            continue
+        # Check if product belongs to the requested category
+        cat_names = [c.name for c in product.categories]
+        if category not in cat_names:
+            continue
+        batch = next((b for b in product.batches if b.current_quantity > 0), None)
+        if not batch:
+            continue
+        rating_summary = get_product_rating_summary(db, product.id)
+        results.append({
+            "primary_batch_id": batch.id,
+            "group_key": product.id,
+            "product_name": product.product_name,
+            "category": category,
+            "keywords": product.keywords or "",
+            "price": float(batch.retail_price),
+            "unit": product.unit_of_measure,
+            "image": product.image_url or batch.image_url or "",
+            "available_qty": batch.current_quantity,
+            "average_rating": rating_summary["average_rating"],
+            "rating_count": rating_summary["rating_count"],
+        })
+        if len(results) >= limit:
+            break
     return results
 
 @router.get("/storefront")
@@ -99,7 +212,7 @@ def get_storefront(db: Session = Depends(get_db)):
                 "keywords": product.keywords or "",
                 "price": float(batch.retail_price),
                 "unit": product.unit_of_measure,
-                "image": product.image_url or batch.image_url or "https://via.placeholder.com/150",
+                "image": product.image_url or batch.image_url or "data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='150' height='150' viewBox='0 0 150 150'%3E%3Crect width='150' height='150' fill='%23f3f4f6'/%3E%3Ctext x='75' y='85' text-anchor='middle' font-size='40' fill='%23d1d5db'%3E%F0%9F%93%A6%3C/text%3E%3C/svg%3E",
                 "available_qty": batch.current_quantity,
                 "average_rating": rating_summary["average_rating"],
                 "rating_count": rating_summary["rating_count"]
@@ -136,7 +249,7 @@ def get_product_feedbacks(product_id: int, db: Session = Depends(get_db)):
         for fb in feedbacks
     ]
 @router.post("/products")
-def create_product(product: ProductCreate, db: Session = Depends(get_db)):
+def create_product(product: ProductCreate, db: Session = Depends(get_db), _admin=Depends(require_admin)):
     sku = product.sku if product.sku else f"SKU-{uuid.uuid4().hex[:8].upper()}"
     
     new_product = Product(
@@ -146,7 +259,8 @@ def create_product(product: ProductCreate, db: Session = Depends(get_db)):
         image_url=product.image_url,
         unit_of_measure=product.unit_of_measure,
         keywords=product.keywords,
-        supplier_id=product.supplier_id
+        supplier_id=product.supplier_id,
+        low_stock_threshold=getattr(product, 'low_stock_threshold', 10.0) or 10.0
     )
     
     if product.category_ids:
@@ -156,12 +270,24 @@ def create_product(product: ProductCreate, db: Session = Depends(get_db)):
     db.add(new_product)
     db.commit()
     db.refresh(new_product)
-    return new_product
+
+    # Return a plain dict — avoids DetachedInstanceError from lazy-loaded relationships
+    return {
+        "id": new_product.id,
+        "sku": new_product.sku,
+        "product_name": new_product.product_name,
+        "description": new_product.description,
+        "image_url": new_product.image_url,
+        "unit_of_measure": new_product.unit_of_measure,
+        "keywords": new_product.keywords,
+        "supplier_id": new_product.supplier_id,
+        "category_ids": product.category_ids or [],
+        "low_stock_threshold": float(new_product.low_stock_threshold),
+    }
 
 @router.post("/generate-keywords")
-def generate_keywords(req: KeywordRequest, db: Session = Depends(get_db)):
-    # Using a simple mock AI generator for demo purposes. 
-    # In production, call an LLM API here.
+def generate_keywords(req: KeywordRequest, db: Session = Depends(get_db), _admin=Depends(require_admin)):
+    # Admin-only keyword generator — uses product name/description to build hashtag keywords
     words = req.name.lower().split()
     if req.description:
         words += req.description.lower().split()
@@ -171,24 +297,80 @@ def generate_keywords(req: KeywordRequest, db: Session = Depends(get_db)):
     return {"keywords": ", ".join(keywords[:5])}
 
 @router.post("/upload-image")
-def upload_image(
+async def upload_image(
     file: UploadFile = File(...),
     current_user: User = Depends(get_current_user)
 ):
     if current_user.role != "admin":
         raise HTTPException(status_code=403, detail="Only admins can upload images")
-        
+
+    ALLOWED_MIME_TYPES = {
+        "image/jpeg": ".jpg",
+        "image/png": ".png",
+        "image/gif": ".gif"
+    }
+    MAX_IMAGE_SIZE_BYTES = 5 * 1024 * 1024  # 5 MB
+    if file.content_type not in ALLOWED_MIME_TYPES:
+        raise HTTPException(status_code=400, detail="Image must be a JPEG, PNG, or GIF")
+
+    ext = ALLOWED_MIME_TYPES[file.content_type]
     os.makedirs("/app/pictures", exist_ok=True)
-    safe_filename = os.path.basename(file.filename).replace(" ", "_")
-    file_name = f"{uuid.uuid4()}_{safe_filename}"
+    file_name = f"{uuid.uuid4()}{ext}"
     file_path = f"/app/pictures/{file_name}"
-    
+
+    # Stream in chunks to prevent memory exhaustion from large uploads
+    file_size = 0
     with open(file_path, "wb") as buffer:
-        buffer.write(file.file.read())
-        
+        while chunk := await file.read(1024 * 1024):  # 1 MB chunks
+            file_size += len(chunk)
+            if file_size > MAX_IMAGE_SIZE_BYTES:
+                buffer.close()
+                os.remove(file_path)
+                raise HTTPException(status_code=400, detail="Image must not exceed 5 MB")
+            buffer.write(chunk)
+
     # Use BACKEND_PUBLIC_URL so image links work in Docker / production deployments
     backend_url = os.environ.get("BACKEND_PUBLIC_URL", "http://localhost:8000").rstrip("/")
     return {"image_url": f"{backend_url}/pictures/{file_name}"}
+
+@router.put("/products/{product_id}")
+def update_product(
+    product_id: int,
+    product: ProductCreate,
+    db: Session = Depends(get_db),
+    _admin=Depends(require_admin)
+):
+    db_product = db.query(Product).filter(Product.id == product_id).first()
+    if not db_product:
+        raise HTTPException(status_code=404, detail="Product not found")
+
+    db_product.product_name = product.product_name
+    db_product.description = product.description
+    db_product.image_url = product.image_url
+    db_product.unit_of_measure = product.unit_of_measure
+    db_product.keywords = product.keywords
+    db_product.supplier_id = product.supplier_id
+    db_product.low_stock_threshold = getattr(product, 'low_stock_threshold', db_product.low_stock_threshold) or db_product.low_stock_threshold
+
+    if product.category_ids is not None:
+        categories = db.query(Category).filter(Category.id.in_(product.category_ids)).all()
+        db_product.categories = categories
+
+    db.commit()
+    db.refresh(db_product)
+    
+    return {
+        "id": db_product.id,
+        "sku": db_product.sku,
+        "product_name": db_product.product_name,
+        "description": db_product.description,
+        "image_url": db_product.image_url,
+        "unit_of_measure": db_product.unit_of_measure,
+        "keywords": db_product.keywords,
+        "supplier_id": db_product.supplier_id,
+        "category_ids": product.category_ids or [],
+        "low_stock_threshold": float(db_product.low_stock_threshold),
+    }
 
 @router.delete("/products/{product_id}")
 def delete_product(
@@ -210,30 +392,59 @@ def get_product_batches(product_id: int, db: Session = Depends(get_db)):
     return db.query(StockBatch).filter(StockBatch.product_id == product_id).all()
 
 @router.post("/batches")
-def create_batch(batch: StockBatchCreate, db: Session = Depends(get_db)):
+def create_batch(batch: StockBatchCreate, db: Session = Depends(get_db), _admin=Depends(require_admin)):
     db_batch = StockBatch(**batch.model_dump() if hasattr(batch, 'model_dump') else batch.dict())
     db.add(db_batch)
     db.commit()
     db.refresh(db_batch)
+
+    # Write a history entry so new batches appear in the Daily Log
+    change_summary = (
+        f"quantity: 0 -> {db_batch.current_quantity}, "
+        f"retail_price: 0 -> {db_batch.retail_price}, "
+        f"buying_price: 0 -> {db_batch.buying_price} "
+        f"[Reason: New Batch Received]"
+    )
+    history = StockBatchEditHistory(
+        batch_id=db_batch.id,
+        edited_by=_admin.user_id,
+        changes=change_summary,
+    )
+    db.add(history)
+    db.commit()
+
     return db_batch
 
 @router.put("/batches/{batch_id}")
-def update_batch(batch_id: int, batch: StockBatchUpdate, db: Session = Depends(get_db)):
+def update_batch(batch_id: int, batch: StockBatchUpdate, db: Session = Depends(get_db), _admin=Depends(require_admin)):
     db_batch = db.query(StockBatch).filter(StockBatch.id == batch_id).first()
     if not db_batch:
         raise HTTPException(status_code=404, detail="Batch not found")
     
-    if batch.buying_price is not None:
+    changes = []
+    if batch.buying_price is not None and db_batch.buying_price != batch.buying_price:
+        changes.append(f"buying_price: {db_batch.buying_price} -> {batch.buying_price}")
         db_batch.buying_price = batch.buying_price
-    if batch.retail_price is not None:
+    if batch.retail_price is not None and db_batch.retail_price != batch.retail_price:
+        changes.append(f"retail_price: {db_batch.retail_price} -> {batch.retail_price}")
         db_batch.retail_price = batch.retail_price
-    if batch.current_quantity is not None:
+    if batch.current_quantity is not None and db_batch.current_quantity != batch.current_quantity:
+        changes.append(f"quantity: {db_batch.current_quantity} -> {batch.current_quantity}")
         db_batch.current_quantity = batch.current_quantity
         
+    if changes:
+        reason_str = f" [Reason: {batch.reason}]" if batch.reason else ""
+        history = StockBatchEditHistory(
+            batch_id=db_batch.id,
+            edited_by=_admin.user_id,
+            changes=", ".join(changes) + reason_str
+        )
+        db.add(history)
+
     db.commit()
     db.refresh(db_batch)
     return db_batch
 
 @router.get("/batches/{batch_id}/history")
-def get_batch_history(batch_id: int, db: Session = Depends(get_db)):
+def get_batch_history(batch_id: int, db: Session = Depends(get_db), _admin=Depends(require_admin)):
     return db.query(StockBatchEditHistory).filter(StockBatchEditHistory.batch_id == batch_id).order_by(StockBatchEditHistory.timestamp.desc()).all()

@@ -1,8 +1,11 @@
 import React, { useState, useEffect } from 'react';
+import { Settings, Truck, MapPin, Weight, DollarSign, ToggleLeft, ToggleRight, Save } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
-import { Truck, Plus, Star, X, UserMinus, CheckCircle, AlertCircle, Mail, Phone, Shield, Save } from 'lucide-react';
+import api from '../api';
+import { useToast } from '../context/ToastContext';
 
 function AdminDelivery() {
+  const { addToast } = useToast();
   const [config, setConfig] = useState({
     active_method: 'fixed',
     fixed_fee: 400.0,
@@ -18,14 +21,9 @@ function AdminDelivery() {
   const navigate = useNavigate();
 
   const fetchConfig = async () => {
-    const token = localStorage.getItem('token');
-    if (!token) return navigate('/login');
-    
     try {
-      const res = await fetch('http://localhost:8000/orders/delivery-config', {
-        headers: { 'Authorization': `Bearer ${token}` }
-      });
-      if (res.ok) setConfig(await res.json());
+      const res = await api.get('/orders/delivery-config');
+      setConfig(res.data);
     } catch (error) {
       console.error("Failed to load config:", error);
     } finally {
@@ -45,25 +43,12 @@ function AdminDelivery() {
 
   const handleSave = async (e) => {
     e.preventDefault();
-    const token = localStorage.getItem('token');
-    
     try {
-      const res = await fetch('http://localhost:8000/orders/delivery-config', {
-        method: 'PUT',
-        headers: { 
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}` 
-        },
-        body: JSON.stringify(config)
-      });
-      
-      if (res.ok) {
-        alert("Delivery Configuration Updated Successfully! 🚚");
-      } else {
-        alert("Failed to save configuration.");
-      }
+      await api.put('/orders/delivery-config', config);
+      addToast("Delivery Configuration Updated Successfully! 🚚", "success");
     } catch (error) {
       console.error("Save error:", error);
+      addToast("Failed to save configuration.", "error");
     }
   };
 

@@ -1,9 +1,11 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import {
   BrainCircuit, RefreshCw, TrendingUp, TrendingDown, ShieldAlert,
-  CircleDollarSign, Activity, ChevronDown,
+  CircleDollarSign, Activity, ChevronDown, Trophy,
   ChevronUp, BarChart2, Clock, Zap, AlertTriangle, Award, Target, Layers
 } from 'lucide-react';
+import api from '../api';
+import { useToast } from '../context/ToastContext';
 
 // ── Tiny SVG line chart ──────────────────────────────────────────────────────
 function LineChart({ data, keyA, keyB, labelA, labelB, colorA = '#6366f1', colorB = '#10b981', height = 120 }) {
@@ -93,18 +95,23 @@ function ExpiryRisk({ score }) {
 }
 
 // ── Native Analytics Dashboard ───────────────────────────────────────────────
-function VisualAnalytics({ insights }) {
+function VisualAnalytics({ insights, modelAccuracy }) {
   const active = insights.filter(i => i.status === 'Active Forecast');
 
-  // Model accuracy data from embedded constants (reflects last training run)
-  const MODEL_ACCURACY = [
-    { name: 'RandomForest', mae: 2.24, rmse: 4.12, mape: 34.6, r2: 0.897, winner: true },
-    { name: 'LightGBM',    mae: 2.25, rmse: 3.94, mape: 36.5, r2: 0.905, winner: false },
-    { name: 'XGBoost',     mae: 2.23, rmse: 3.95, mape: 36.9, r2: 0.905, winner: false },
-    { name: 'LinRegress',  mae: 4.53, rmse: 7.43, mape: 121.6, r2: 0.665, winner: false },
+  // Fall back to known-good values only if the API hasn't returned live metrics yet
+  const DEFAULT_MODEL_ACCURACY = [
+    { name: 'RandomForest', mae: 2.24, rmse: 4.12, mape: 34.6, r2: 0.897, selected: true },
+    { name: 'LightGBM',    mae: 2.25, rmse: 3.94, mape: 36.5, r2: 0.905, selected: false },
+    { name: 'XGBoost',     mae: 2.23, rmse: 3.95, mape: 36.9, r2: 0.905, selected: false },
+    { name: 'LinRegress',  mae: 4.53, rmse: 7.43, mape: 121.6, r2: 0.665, selected: false },
   ];
+  const MODEL_ACCURACY = (modelAccuracy && modelAccuracy.length > 0) ? modelAccuracy : DEFAULT_MODEL_ACCURACY;
   const maxRmse = Math.max(...MODEL_ACCURACY.map(m => m.rmse));
   const maxMape = Math.max(...MODEL_ACCURACY.map(m => m.mape));
+  
+  const bestRmse = Math.min(...MODEL_ACCURACY.map(m => m.rmse));
+  const bestMape = Math.min(...MODEL_ACCURACY.map(m => m.mape));
+  const bestR2 = Math.max(...MODEL_ACCURACY.map(m => m.r2));
 
   // Aggregate insight stats
   const totalProfit  = active.reduce((s, i) => s + parseFloat(i.expected_profit  || 0), 0);
@@ -143,20 +150,25 @@ function VisualAnalytics({ insights }) {
           <h4 style={{ fontSize: 13, fontWeight: 600, margin: '0 0 12px', display: 'flex', alignItems: 'center', gap: 6 }}>
             <Target size={13} color="#6366f1" /> RMSE (lower = better)
           </h4>
-          {MODEL_ACCURACY.map(m => (
+          {MODEL_ACCURACY.map(m => {
+            const isWinner = m.rmse === bestRmse;
+            const isSelected = m.selected || m.winner || m.name === 'RandomForest';
+            return (
             <div key={m.name} style={{ marginBottom: 10 }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, marginBottom: 3 }}>
-                <span style={{ fontWeight: m.winner ? 700 : 500, color: m.winner ? '#16a34a' : 'var(--text-main)' }}>
-                  {m.winner ? '🏆 ' : ''}{m.name}
+                <span style={{ display: 'flex', alignItems: 'center', gap: '4px', fontWeight: isWinner || isSelected ? 700 : 500, color: isWinner ? '#16a34a' : 'var(--text-main)' }}>
+                  {isWinner && <Trophy size={14} color="#f59e0b" />}
+                  {m.name}
+                  {isSelected && <span style={{ fontSize: '10px', backgroundColor: '#eef2ff', color: '#6366f1', padding: '2px 6px', borderRadius: '10px', marginLeft: '4px' }}>Predicting Model</span>}
                 </span>
                 <span style={{ fontWeight: 600 }}>{m.rmse}</span>
               </div>
               <div style={{ height: 8, background: '#e5e7eb', borderRadius: 4, overflow: 'hidden' }}>
                 <div style={{ height: '100%', width: `${(m.rmse / maxRmse) * 100}%`,
-                  background: m.winner ? '#16a34a' : '#6366f1', borderRadius: 4, transition: 'width 0.5s ease' }} />
+                  background: isWinner ? '#16a34a' : '#6366f1', borderRadius: 4, transition: 'width 0.5s ease' }} />
               </div>
             </div>
-          ))}
+          )})}
         </div>
 
         {/* MAPE */}
@@ -164,20 +176,25 @@ function VisualAnalytics({ insights }) {
           <h4 style={{ fontSize: 13, fontWeight: 600, margin: '0 0 12px', display: 'flex', alignItems: 'center', gap: 6 }}>
             <Target size={13} color="#f59e0b" /> MAPE % (lower = better)
           </h4>
-          {MODEL_ACCURACY.map(m => (
+          {MODEL_ACCURACY.map(m => {
+            const isWinner = m.mape === bestMape;
+            const isSelected = m.selected || m.winner || m.name === 'RandomForest';
+            return (
             <div key={m.name} style={{ marginBottom: 10 }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, marginBottom: 3 }}>
-                <span style={{ fontWeight: m.winner ? 700 : 500, color: m.winner ? '#16a34a' : 'var(--text-main)' }}>
-                  {m.winner ? '🏆 ' : ''}{m.name}
+                <span style={{ display: 'flex', alignItems: 'center', gap: '4px', fontWeight: isWinner || isSelected ? 700 : 500, color: isWinner ? '#16a34a' : 'var(--text-main)' }}>
+                  {isWinner && <Trophy size={14} color="#f59e0b" />}
+                  {m.name}
+                  {isSelected && <span style={{ fontSize: '10px', backgroundColor: '#eef2ff', color: '#6366f1', padding: '2px 6px', borderRadius: '10px', marginLeft: '4px' }}>Predicting Model</span>}
                 </span>
                 <span style={{ fontWeight: 600 }}>{m.mape}%</span>
               </div>
               <div style={{ height: 8, background: '#e5e7eb', borderRadius: 4, overflow: 'hidden' }}>
                 <div style={{ height: '100%', width: `${(m.mape / maxMape) * 100}%`,
-                  background: m.winner ? '#16a34a' : '#f59e0b', borderRadius: 4, transition: 'width 0.5s ease' }} />
+                  background: isWinner ? '#16a34a' : '#f59e0b', borderRadius: 4, transition: 'width 0.5s ease' }} />
               </div>
             </div>
-          ))}
+          )})}
         </div>
       </div>
 
@@ -187,21 +204,26 @@ function VisualAnalytics({ insights }) {
           <Award size={13} color="#10b981" /> R² Score (higher = better, max 1.0)
         </h4>
         <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap' }}>
-          {MODEL_ACCURACY.map(m => (
-            <div key={m.name} style={{ flex: 1, minWidth: 120, background: m.winner ? '#eefcf2' : '#f8fafc',
-              border: `1.5px solid ${m.winner ? '#16a34a' : 'var(--border-light)'}`, borderRadius: 8, padding: '12px 14px', textAlign: 'center' }}>
-              <div style={{ fontSize: 11, color: m.winner ? '#16a34a' : 'var(--text-muted)', fontWeight: 600, marginBottom: 4 }}>
-                {m.winner ? '🏆 ' : ''}{m.name}
+          {MODEL_ACCURACY.map(m => {
+            const isWinner = m.r2 === bestR2;
+            const isSelected = m.selected || m.winner || m.name === 'RandomForest';
+            return (
+            <div key={m.name} style={{ flex: 1, minWidth: 120, background: isWinner ? '#eefcf2' : '#f8fafc',
+              border: `1.5px solid ${isWinner ? '#16a34a' : 'var(--border-light)'}`, borderRadius: 8, padding: '12px 14px', textAlign: 'center' }}>
+              <div style={{ fontSize: 11, color: isWinner ? '#16a34a' : 'var(--text-muted)', fontWeight: 600, marginBottom: 4, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '4px' }}>
+                {isWinner && <Trophy size={12} color="#f59e0b" />}
+                {m.name}
               </div>
-              <div style={{ fontSize: 22, fontWeight: 800, color: m.winner ? '#16a34a' : 'var(--text-main)' }}>
+              <div style={{ fontSize: 22, fontWeight: 800, color: isWinner ? '#16a34a' : 'var(--text-main)' }}>
                 {m.r2}
               </div>
+              {isSelected && <div style={{ fontSize: '10px', backgroundColor: '#eef2ff', color: '#6366f1', padding: '2px 4px', borderRadius: '6px', marginTop: '6px', display: 'inline-block' }}>Predicting Model</div>}
               <div style={{ height: 4, background: '#e5e7eb', borderRadius: 2, marginTop: 6, overflow: 'hidden' }}>
-                <div style={{ height: '100%', width: `${m.r2 * 100}%`,
-                  background: m.winner ? '#16a34a' : '#6366f1', transition: 'width 0.5s ease' }} />
+                <div style={{ height: '100%', width: `${Math.max(0, m.r2) * 100}%`,
+                  background: isWinner ? '#16a34a' : '#6366f1', transition: 'width 0.5s ease' }} />
               </div>
             </div>
-          ))}
+          )})}
         </div>
       </div>
     </div>
@@ -210,25 +232,23 @@ function VisualAnalytics({ insights }) {
 
 // ── Main Component ───────────────────────────────────────────────────────────
 function AdminForecasting() {
-  const [insights, setInsights]     = useState([]);
-  const [lastTrained, setLastTrained] = useState(null);
-  const [loading, setLoading]       = useState(false);
+  const { addToast } = useToast();
+  const [insights, setInsights]         = useState([]);
+  const [lastTrained, setLastTrained]   = useState(null);
+  const [loading, setLoading]           = useState(false);
   const [expandedCard, setExpandedCard] = useState(null);
+  const [modelAccuracy, setModelAccuracy] = useState([]);  // populated from API
 
   useEffect(() => { fetchInsights(); }, []);
 
   const fetchInsights = async () => {
     setLoading(true);
-    const token = localStorage.getItem('token');
     try {
-      const res = await fetch('http://localhost:8000/ml/insights', {
-        headers: { 'Authorization': `Bearer ${token}` }
-      });
-      if (res.ok) {
-        const data = await res.json();
-        setInsights(data.insights || []);
-        setLastTrained(data.last_trained);
-      }
+      const res = await api.get('/ml/insights');
+      setInsights(res.data.insights || []);
+      setLastTrained(res.data.last_trained);
+      // Use live model accuracy from the API if available
+      if (res.data.model_accuracy) setModelAccuracy(res.data.model_accuracy);
     } catch (err) {
       console.error('Error fetching ML insights:', err);
     } finally {
@@ -238,15 +258,16 @@ function AdminForecasting() {
 
   const trainModel = async () => {
     setLoading(true);
-    const token = localStorage.getItem('token');
     try {
-      const res = await fetch('http://localhost:8000/ml/train', {
-        method: 'POST', headers: { Authorization: `Bearer ${token}` }
-      });
-      if (res.ok) { const data = await res.json(); setLastTrained(data.timestamp); fetchInsights(); }
-      else alert('Failed to retrain model.');
-    } catch (err) { console.error(err); }
-    finally { setLoading(false); }
+      const res = await api.post('/ml/train');
+      setLastTrained(res.data.timestamp);
+      fetchInsights();
+    } catch (err) {
+      console.error('Model training error:', err);
+      addToast('Failed to retrain model.', 'error');
+    } finally {
+      setLoading(false);
+    }
   };
 
   const toggleCard = (idx) => setExpandedCard(prev => prev === idx ? null : idx);
@@ -302,6 +323,11 @@ function AdminForecasting() {
           {loading ? 'Training Model...' : 'Refresh ML Model'}
         </button>
       </div>
+
+      {/* ── Visual Analytics ──────────────────────────────────────────────── */}
+      {insights.length > 0 && (
+        <VisualAnalytics insights={insights} modelAccuracy={modelAccuracy} />
+      )}
 
       {/* ── AI Forecast Cards ─────────────────────────────────────────────── */}
       <div>

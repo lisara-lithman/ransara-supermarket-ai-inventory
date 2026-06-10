@@ -3,8 +3,10 @@ import { useNavigate, Link } from 'react-router-dom';
 import { Mail, Lock, ShoppingBag } from 'lucide-react';
 import { GoogleLogin } from '@react-oauth/google';
 import api from '../api';
+import { useAuth } from '../context/AuthContext';
 
-function Login({ setIsLoggedIn, setUserRole, setIsActive }) {
+function Login() {
+  const { login } = useAuth();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
@@ -26,16 +28,16 @@ function Login({ setIsLoggedIn, setUserRole, setIsActive }) {
       });
 
       const data = response.data;
-      localStorage.setItem('token', data.access_token);
-      localStorage.setItem('role', data.role);
-      localStorage.setItem('isActive', String(data.is_active));
-      localStorage.setItem('user_id', String(data.user.id));
-
-      setIsLoggedIn(true);
-      setUserRole(data.role);
-      setIsActive(data.is_active);
+      // Use AuthContext login() — it stores the token and sets all state from
+      // the server response. Role is NOT stored independently in localStorage.
+      login(data.access_token, {
+        ...data.user,
+        role: data.role,
+        is_active: data.is_active,
+      });
 
       if (data.role === 'admin') navigate('/admin');
+      else if (data.role === 'driver') navigate('/driver');
       else navigate('/');
     } catch (err) {
       setError(err.response?.data?.detail || 'Invalid email or password');
@@ -51,13 +53,11 @@ function Login({ setIsLoggedIn, setUserRole, setIsActive }) {
       });
 
       const data = response.data;
-      localStorage.setItem('token', data.access_token);
-      localStorage.setItem('role', data.role);
-      localStorage.setItem('isActive', String(data.is_active));
-      localStorage.setItem('user_id', String(data.user.id));
-      setIsLoggedIn(true);
-      setUserRole(data.role);
-      setIsActive(data.is_active);
+      login(data.access_token, {
+        ...data.user,
+        role: data.role,
+        is_active: data.is_active,
+      });
       if (data.role === 'admin') navigate('/admin');
       else navigate('/');
     } catch (err) {

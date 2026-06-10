@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, status, Request
 from fastapi.security import OAuth2PasswordRequestForm, OAuth2PasswordBearer
 from sqlalchemy.orm import Session
 from database import get_db
@@ -11,11 +11,14 @@ from pydantic import BaseModel
 from google.oauth2 import id_token
 from google.auth.transport import requests
 import os
+from slowapi import Limiter
+from slowapi.util import get_remote_address
 
 class RateDriverRequest(BaseModel):
     rating: float
 
 router = APIRouter(prefix="/users", tags=["users"])
+limiter = Limiter(key_func=get_remote_address)
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 
 SECRET_KEY = os.getenv("JWT_SECRET_KEY", "")
@@ -36,25 +39,6 @@ def create_access_token(data: dict, expires_delta: timedelta | None = None):
 
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/users/login")
 
-@router.get("/drivers")
-def get_all_drivers(db: Session = Depends(get_db)):
-    users = db.query(User).filter(User.role == "driver", User.is_deleted == False).all()
-    res = []
-    for u in users:
-        dp = u.driver_profile
-        res.append({
-            "user_id": u.user_id, "first_name": u.first_name, 
-            "last_name": u.last_name, "email": u.email, 
-            "phone_number": u.phone_number, "is_active": u.is_active,
-            "driver_profile": {
-                "license_number": dp.license_number,
-                "vehicle_type": dp.vehicle_type,
-                "is_available": dp.is_available,
-                "rating": dp.rating,
-                "total_deliveries": dp.total_deliveries
-            } if dp else None
-        })
-    return res
 
 def get_current_user(token: str = Depends(oauth2_scheme), db: Session = Depends(get_db)):
     credentials_exception = HTTPException(
@@ -79,9 +63,31 @@ def require_admin(current_user: User = Depends(get_current_user)):
         raise HTTPException(status_code=403, detail="Admin access required")
     return current_user
 
+# ── Admin: list all drivers (PII-filtered) ────────────────────────────────────
+@router.get("/drivers")
+def get_all_drivers(db: Session = Depends(get_db), _admin=Depends(require_admin)):
+    users = db.query(User).filter(User.role == "driver", User.is_deleted == False).all()
+    res = []
+    for u in users:
+        dp = u.driver_profile
+        res.append({
+            "user_id": u.user_id, "first_name": u.first_name,
+            "last_name": u.last_name, "email": u.email,
+            "phone_number": u.phone_number, "is_active": u.is_active,
+            "driver_profile": {
+                "license_number": dp.license_number,
+                "vehicle_type": dp.vehicle_type,
+                "is_available": dp.is_available,
+                "rating": dp.rating,
+                "total_deliveries": dp.total_deliveries
+            } if dp else None
+        })
+    return res
+
 # ── Register ──────────────────────────────────────────────────────────────────
 @router.post("/register")
-def register_user(user: UserCreate, db: Session = Depends(get_db)):
+@limiter.limit("10/hour")
+def register_user(request: Request, user: UserCreate, db: Session = Depends(get_db)):
     db_user = db.query(User).filter(User.email == user.email).first()
     if db_user:
         raise HTTPException(status_code=400, detail="Email already registered")
@@ -91,7 +97,7 @@ def register_user(user: UserCreate, db: Session = Depends(get_db)):
         password_hash=hashed_password,
         first_name=user.first_name,
         last_name=user.last_name,
-        role=user.role if user.role else "customer",
+        role="customer",  # SECURITY: role is always customer — never trust client input
         is_active=True,
     )
     db.add(new_user)
@@ -101,10 +107,11 @@ def register_user(user: UserCreate, db: Session = Depends(get_db)):
 
 # ── Login ─────────────────────────────────────────────────────────────────────
 @router.post("/login")
-def login(form_data: OAuth2PasswordRequestForm = Depends(), db: Session = Depends(get_db)):
+@limiter.limit("10/minute")
+def login(request: Request, form_data: OAuth2PasswordRequestForm = Depends(), db: Session = Depends(get_db)):
     user = db.query(User).filter(User.email == form_data.username).first()
     if not user or not pwd_context.verify(form_data.password, user.password_hash):
-        raise HTTPException(status_code=400, detail="Invalid credentials")
+        raise HTTPException(status_code=401, detail="Invalid credentials")
 
     # me login session eke start time save karanawa
     user.last_login = datetime.now(timezone.utc)
@@ -127,7 +134,8 @@ class GoogleLoginRequest(BaseModel):
     credential: str
 
 @router.post("/google-login")
-def google_login(body: GoogleLoginRequest, db: Session = Depends(get_db)):
+@limiter.limit("20/minute")
+def google_login(request: Request, body: GoogleLoginRequest, db: Session = Depends(get_db)):
     try:
         client_id = os.getenv("GOOGLE_AUTH_CLIENT_ID")
         if not client_id:
@@ -142,9 +150,11 @@ def google_login(body: GoogleLoginRequest, db: Session = Depends(get_db)):
         
         if not user:
             # Create new user
+            import secrets as _secrets
             first_name = idinfo.get("given_name", "Google")
             last_name = idinfo.get("family_name", "User")
-            random_password = pwd_context.hash("GoogleLoginUser1!")
+            # Use a cryptographically random placeholder — OAuth users cannot log in via password
+            random_password = pwd_context.hash(_secrets.token_hex(32))
             
             user = User(
                 email=email,
@@ -199,6 +209,14 @@ def get_me(current_user: User = Depends(get_current_user)):
 
 @router.put("/me")
 def update_my_profile(profile: UserProfileUpdate, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    # Check for phone number uniqueness before committing
+    if profile.phone_number and profile.phone_number != current_user.phone_number:
+        existing = db.query(User).filter(
+            User.phone_number == profile.phone_number,
+            User.user_id != current_user.user_id
+        ).first()
+        if existing:
+            raise HTTPException(status_code=400, detail="This phone number is already registered to another account")
     current_user.first_name = profile.first_name
     current_user.last_name = profile.last_name
     current_user.phone_number = profile.phone_number
@@ -272,7 +290,7 @@ def delete_user(user_id: int, db: Session = Depends(get_db), _admin=Depends(requ
     return {"message": "User soft deleted"}
 
 @router.post("/register-driver")
-def register_driver(driver_data: DriverCreate, db: Session = Depends(get_db)):
+def register_driver(driver_data: DriverCreate, db: Session = Depends(get_db), _admin=Depends(require_admin)):
     existing_user = db.query(User).filter(User.email == driver_data.email).first()
     if existing_user:
         raise HTTPException(status_code=400, detail="Email already registered")
@@ -325,8 +343,10 @@ def rate_driver(
     driver = db.query(Driver).filter(Driver.user_id == driver_id).first()
     if not driver:
         raise HTTPException(status_code=404, detail="Driver profile not found")
-        
-    deliveries = max(1, driver.total_deliveries)
-    driver.rating = round(((driver.rating * deliveries) + request.rating) / (deliveries + 1), 1)
+
+    # Use a dedicated rating_count for accurate weighted average
+    old_count = driver.rating_count or 0
+    driver.rating = round(((driver.rating * old_count) + request.rating) / (old_count + 1), 1)
+    driver.rating_count = old_count + 1
     db.commit()
     return {"message": "Driver rated successfully"}

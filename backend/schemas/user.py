@@ -29,6 +29,20 @@ class UserProfileUpdate(BaseModel):
     last_name: str
     phone_number: str
 
+    @field_validator('phone_number')
+    @classmethod
+    def validate_phone(cls, v):
+        import re
+        v = v.strip()
+        local = re.fullmatch(r'07\d{8}', v)
+        intl  = re.fullmatch(r'\+\d{7,15}', v)
+        if not local and not intl:
+            raise ValueError(
+                'Phone number must be a 10-digit local number (07XXXXXXXX) '
+                'or a valid international number (+94XXXXXXXXX)'
+            )
+        return v
+
 class UserAddressUpdate(BaseModel):
     house_no_lane: str
     street_name: str
@@ -45,6 +59,20 @@ class DriverCreate(BaseModel):
     license_number: str
     vehicle_type: str
     assigned_city: str
+
+    @field_validator('phone_number')
+    @classmethod
+    def validate_phone(cls, v):
+        import re
+        v = v.strip()
+        local = re.fullmatch(r'07\d{8}', v)
+        intl  = re.fullmatch(r'\+\d{7,15}', v)
+        if not local and not intl:
+            raise ValueError(
+                'Phone number must be a 10-digit local number (07XXXXXXXX) '
+                'or a valid international number (+94XXXXXXXXX)'
+            )
+        return v
 
     @field_validator('password')
     @classmethod

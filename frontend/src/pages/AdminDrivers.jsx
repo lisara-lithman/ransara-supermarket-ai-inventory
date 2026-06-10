@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
-import { Truck, Plus, Star, X, UserMinus, CheckCircle, AlertCircle, Mail, Phone, Shield } from 'lucide-react';
+import { Truck, Star, UserCheck, UserX, Phone, MapPin, Package, RefreshCw, UserMinus, Shield, Plus, X, Mail, CheckCircle, AlertCircle } from 'lucide-react';
 import { useToast } from '../context/ToastContext';
+import api from '../api';
 
 function AdminDrivers() {
   const { addToast } = useToast();
@@ -27,16 +28,12 @@ function AdminDrivers() {
   const [statusFilter, setStatusFilter] = useState('All');
   const [sortField, setSortField] = useState('name');
   const [sortOrder, setSortOrder] = useState('asc');
+  const [driverPhoneError, setDriverPhoneError] = useState('');
 
   const fetchDrivers = async () => {
-    const token = localStorage.getItem('token');
     try {
-      const res = await fetch('http://localhost:8000/users/drivers', {
-        headers: { 'Authorization': `Bearer ${token}` }
-      });
-      if (res.ok) {
-        setDrivers(await res.json());
-      }
+      const res = await api.get('/users/drivers');
+      setDrivers(res.data);
     } catch (err) {
       console.error("Failed to fetch drivers:", err);
       addToast("Error connecting to driver database", "error");
@@ -78,6 +75,16 @@ function AdminDrivers() {
     return 0;
   });
 
+  const validateDriverPhone = (value) => {
+    if (!value || !value.trim()) return 'Phone number is required';
+    const localRegex = /^07\d{8}$/;
+    const intlRegex = /^\+\d{7,15}$/;
+    if (!localRegex.test(value.trim()) && !intlRegex.test(value.trim())) {
+      return 'Enter a valid number: 10-digit local (07XXXXXXXX) or international (+94XXXXXXXXX)';
+    }
+    return '';
+  };
+
   const handleAddDriver = async (e) => {
     e.preventDefault();
     const pwdRegex = /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[!@#$%^&*()_\-+=\[\]{}|;':",./<>?`~])[A-Za-z\d!@#$%^&*()_\-+=\[\]{}|;':",./<>?`~]{8,}$/;
@@ -85,50 +92,29 @@ function AdminDrivers() {
       addToast('Password must be at least 8 chars long and contain an uppercase, lowercase, number, and special character', "error");
       return;
     }
-    const phoneRegex = /^(\d{10}|\+\d{10,15})$/;
-    if (!phoneRegex.test(formData.phone_number)) {
-      addToast('Phone number must be exactly 10 digits or international format (e.g. +94...)', "error");
+    const phoneErr = validateDriverPhone(formData.phone_number);
+    if (phoneErr) {
+      setDriverPhoneError(phoneErr);
       return;
     }
-    const token = localStorage.getItem('token');
-    
     try {
-      const res = await fetch('http://localhost:8000/users/register-driver', {
-        method: 'POST',
-        headers: { 
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}` 
-        },
-        body: JSON.stringify(formData)
-      });
-
-      if (res.ok) {
-        addToast(`Driver ${formData.first_name} registered successfully!`, "success");
-        setShowAddForm(false);
-        setFormData(initialFormState);
-        fetchDrivers();
-      } else {
-        const errorData = await res.json();
-        addToast(errorData.detail || "Failed to register driver", "error");
-      }
+      await api.post('/users/register-driver', formData);
+      addToast(`Driver ${formData.first_name} registered successfully!`, "success");
+      setShowAddForm(false);
+      setFormData(initialFormState);
+      setDriverPhoneError('');
+      fetchDrivers();
     } catch (err) {
-      addToast("Network error during registration", "error");
+      addToast(err.response?.data?.detail || "Failed to register driver", "error");
     }
   };
 
   const handleDeleteDriver = async (userId) => {
     if (!window.confirm("Are you sure you want to remove this driver from the fleet?")) return;
-    
-    const token = localStorage.getItem('token');
     try {
-      const res = await fetch(`http://localhost:8000/users/${userId}`, {
-        method: 'DELETE',
-        headers: { 'Authorization': `Bearer ${token}` }
-      });
-      if (res.ok) {
-        addToast("Driver removed successfully", "success");
-        fetchDrivers();
-      }
+      await api.delete(`/users/${userId}`);
+      addToast("Driver removed successfully", "success");
+      fetchDrivers();
     } catch (err) {
       addToast("Failed to remove driver", "error");
     }
@@ -158,7 +144,28 @@ function AdminDrivers() {
               <input type="text" placeholder="First Name" required className="input-field" value={formData.first_name} onChange={e => setFormData({...formData, first_name: e.target.value})} />
               <input type="text" placeholder="Last Name" required className="input-field" value={formData.last_name} onChange={e => setFormData({...formData, last_name: e.target.value})} />
               <input type="email" placeholder="Email Address" required className="input-field" value={formData.email} onChange={e => setFormData({...formData, email: e.target.value})} />
-              <input type="text" placeholder="Phone Number" required className="input-field" value={formData.phone_number} onChange={e => setFormData({...formData, phone_number: e.target.value})} />
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                <input
+                  type="tel"
+                  placeholder="07XXXXXXXX or +94XXXXXXXXX"
+                  required
+                  className="input-field"
+                  value={formData.phone_number}
+                  style={{
+                    border: driverPhoneError ? '1.5px solid #fca5a5' : undefined,
+                    backgroundColor: driverPhoneError ? '#fff5f5' : undefined,
+                    margin: 0
+                  }}
+                  onChange={e => {
+                    const val = e.target.value;
+                    setFormData({...formData, phone_number: val});
+                    setDriverPhoneError(validateDriverPhone(val));
+                  }}
+                />
+                {driverPhoneError && (
+                  <span style={{ fontSize: '11px', color: '#dc2626' }}>{driverPhoneError}</span>
+                )}
+              </div>
               <input type="text" placeholder="License Plate / ID" required className="input-field" value={formData.license_number} onChange={e => setFormData({...formData, license_number: e.target.value})} />
               <select className="input-field" value={formData.vehicle_type} onChange={e => setFormData({...formData, vehicle_type: e.target.value})}>
                 <option value="Motorcycle">Motorcycle</option>

@@ -98,7 +98,81 @@ def get_all_users(db: Session = Depends(get_db)):
 
 
 # -------------------------------------------------------------------
-# 2. DYNAMIC ROUTES (Must come last to prevent shadowing!)
+# 2. ADDRESS MANAGEMENT (Specific routes before dynamic /{user_id})
+# -------------------------------------------------------------------
+
+class AddressCreate(BaseModel):
+    house_no_lane: Optional[str] = ""
+    street_name: Optional[str] = ""
+    city: str
+    postal_code: Optional[str] = ""
+    is_default: Optional[bool] = False
+
+from APIs.auth import get_current_user as _get_current_user
+
+@router.get("/addresses")
+def list_user_addresses(db: Session = Depends(get_db), current_user: User = Depends(_get_current_user)):
+    """Return all saved addresses for the authenticated user."""
+    from models.user import Address
+    addrs = db.query(Address).filter(Address.user_id == current_user.user_id).all()
+    return [
+        {
+            "id": a.address_id,
+            "house_no_lane": a.house_no_lane or "",
+            "street_name": a.street_name or "",
+            "city": a.city or "",
+            "postal_code": a.postal_code or "",
+            "is_default": a.is_default,
+            "label": f"{a.house_no_lane or ''}, {a.street_name or ''}, {a.city or ''}".strip(", "),
+        }
+        for a in addrs
+    ]
+
+@router.post("/addresses")
+def add_address(data: AddressCreate, db: Session = Depends(get_db), current_user: User = Depends(_get_current_user)):
+    """Add a new saved address for the authenticated user."""
+    from models.user import Address
+    if data.is_default:
+        # Unset any existing default
+        db.query(Address).filter(Address.user_id == current_user.user_id).update({"is_default": False})
+    addr = Address(
+        user_id=current_user.user_id,
+        house_no_lane=data.house_no_lane,
+        street_name=data.street_name,
+        city=data.city,
+        postal_code=data.postal_code,
+        is_default=data.is_default,
+    )
+    db.add(addr)
+    db.commit()
+    db.refresh(addr)
+    return {"id": addr.address_id, "message": "Address saved"}
+
+@router.delete("/addresses/{address_id}")
+def delete_address(address_id: int, db: Session = Depends(get_db), current_user: User = Depends(_get_current_user)):
+    """Delete a saved address belonging to the authenticated user."""
+    from models.user import Address
+    addr = db.query(Address).filter(Address.address_id == address_id, Address.user_id == current_user.user_id).first()
+    if not addr:
+        raise HTTPException(status_code=404, detail="Address not found")
+    db.delete(addr)
+    db.commit()
+    return {"message": "Address deleted"}
+
+@router.put("/addresses/{address_id}/default")
+def set_default_address(address_id: int, db: Session = Depends(get_db), current_user: User = Depends(_get_current_user)):
+    """Mark an address as the default for the authenticated user."""
+    from models.user import Address
+    db.query(Address).filter(Address.user_id == current_user.user_id).update({"is_default": False})
+    addr = db.query(Address).filter(Address.address_id == address_id, Address.user_id == current_user.user_id).first()
+    if not addr:
+        raise HTTPException(status_code=404, detail="Address not found")
+    addr.is_default = True
+    db.commit()
+    return {"message": "Default address updated"}
+
+# -------------------------------------------------------------------
+# 3. DYNAMIC ROUTES (Must come last to prevent shadowing!)
 # -------------------------------------------------------------------
 
 @router.get("/{user_id}")

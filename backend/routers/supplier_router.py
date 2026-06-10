@@ -3,11 +3,13 @@ from sqlalchemy.orm import Session
 from database import get_db
 from models.suppliers import Supplier
 from schemas.suppliers import SupplierCreate
+from routers.auth_router import get_current_user, require_admin
+from models.user import User
 
 router = APIRouter(prefix="/suppliers", tags=["suppliers"])
 
 @router.get("/")
-def get_suppliers(skip: int = 0, limit: int = 200, db: Session = Depends(get_db)):
+def get_suppliers(skip: int = 0, limit: int = 200, db: Session = Depends(get_db), _admin=Depends(require_admin)):
     suppliers = db.query(Supplier).offset(skip).limit(limit).all()
     return [
         {
@@ -24,7 +26,7 @@ def get_suppliers(skip: int = 0, limit: int = 200, db: Session = Depends(get_db)
     ]
 
 @router.post("/")
-def create_supplier(supplier: SupplierCreate, db: Session = Depends(get_db)):
+def create_supplier(supplier: SupplierCreate, db: Session = Depends(get_db), _admin=Depends(require_admin)):
     new_supplier = Supplier(**supplier.dict())
     db.add(new_supplier)
     db.commit()
@@ -40,7 +42,7 @@ def create_supplier(supplier: SupplierCreate, db: Session = Depends(get_db)):
     }
 
 @router.put("/{supplier_id}")
-def update_supplier(supplier_id: int, supplier: SupplierCreate, db: Session = Depends(get_db)):
+def update_supplier(supplier_id: int, supplier: SupplierCreate, db: Session = Depends(get_db), _admin=Depends(require_admin)):
     db_supplier = db.query(Supplier).filter(Supplier.id == supplier_id).first()
     if not db_supplier:
         raise HTTPException(status_code=404, detail="Supplier not found")
@@ -50,7 +52,7 @@ def update_supplier(supplier_id: int, supplier: SupplierCreate, db: Session = De
     return {"message": "Supplier updated"}
 
 @router.delete("/{supplier_id}")
-def delete_supplier(supplier_id: int, db: Session = Depends(get_db)):
+def delete_supplier(supplier_id: int, db: Session = Depends(get_db), _admin=Depends(require_admin)):
     supplier = db.query(Supplier).filter(Supplier.id == supplier_id).first()
     if not supplier:
         raise HTTPException(status_code=404, detail="Supplier not found")

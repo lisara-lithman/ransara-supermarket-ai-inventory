@@ -206,6 +206,13 @@ def train_forecaster(db_session):
     products = db_session.query(Product).all()
     current_date = datetime.now()
 
+    # ── Pre-fetch all StockBatches to prevent N+1 queries ────────────────
+    from collections import defaultdict
+    all_batches_db = db_session.query(StockBatch).all()
+    batches_by_product = defaultdict(list)
+    for b in all_batches_db:
+        batches_by_product[b.product_id].append(b)
+
     for p in products:
         # Filter combined data for this product
         p_df = combined[combined["product_name"] == p.product_name].copy()
@@ -282,11 +289,11 @@ def train_forecaster(db_session):
         theoretical_loss = round(pred_30d * abs(risk_margin), 2) if risk_margin < 0 else 0
 
         # ── Expiry risk ───────────────────────────────────────────────────────
-        upcoming_batches = db_session.query(StockBatch).filter(
-            StockBatch.product_id == p.id,
-            StockBatch.current_quantity > 0,
-            StockBatch.expiry_date.isnot(None)
-        ).all()
+        all_batches = batches_by_product.get(p.id, [])
+        upcoming_batches = [
+            b for b in all_batches
+            if b.current_quantity > 0 and b.expiry_date is not None
+        ]
 
         total_live_qty    = sum(b.current_quantity for b in upcoming_batches) or 1
         expiring_soon_qty = sum(
@@ -296,7 +303,6 @@ def train_forecaster(db_session):
         expiry_risk_score = round(expiring_soon_qty / total_live_qty, 2)
         
         # Determine shelf life from all historical and upcoming batches
-        all_batches = db_session.query(StockBatch).filter(StockBatch.product_id == p.id).all()
         avg_batch_shelf   = round(
             np.mean([
                 (b.expiry_date - b.manufacture_date).days
@@ -357,12 +363,47 @@ def train_forecaster(db_session):
     }
 
 
+def _load_model_accuracy() -> list:
+    """
+    Load per-model accuracy metrics from model_meta.json (written by
+    06_select_best_model.py after every training run).
+
+    Returns a list of dicts compatible with the VisualAnalytics component:
+      [{ name, mae, rmse, mape, r2, winner }]
+    """
+    if not META_PATH.exists():
+        return []
+    try:
+        with open(META_PATH) as f:
+            meta = json.load(f)
+        best_name = meta.get("best_model", "")
+        ranking   = meta.get("ranking", [])
+
+        # Build per-model metric rows.  The "ranking" list has every model.
+        rows = []
+        for r in ranking:
+            model_name = r.get("model", "")
+            rows.append({
+                "name":   model_name,
+                "mae":    round(float(r.get("MAE")  or 0), 3),
+                "rmse":   round(float(r.get("RMSE") or 0), 3),
+                "mape":   round(float(r.get("MAPE%") or 0), 1),
+                "r2":     round(float(r.get("R2")   or 0), 3),
+                "winner": model_name == best_name,
+            })
+        return rows
+    except Exception as e:
+        print(f"[forecaster] Could not load model accuracy: {e}")
+        return []
+
+
 def get_insights(db_session):
     global _LATEST_INSIGHTS, _LAST_TRAINED
     if not _LATEST_INSIGHTS:
         train_forecaster(db_session)
     return {
-        "last_trained": _LAST_TRAINED,
-        "model_used":   _BEST_MODEL_NAME,
-        "insights":     _LATEST_INSIGHTS,
+        "last_trained":    _LAST_TRAINED,
+        "model_used":      _BEST_MODEL_NAME,
+        "model_accuracy":  _load_model_accuracy(),   # live metrics from model_meta.json
+        "insights":        _LATEST_INSIGHTS,
     }

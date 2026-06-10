@@ -1,11 +1,17 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Plus, Minus, ShoppingCart, CreditCard, CheckCircle, AlertTriangle, Upload, Store, Truck, Sparkles } from 'lucide-react';
+import { ShoppingCart, Minus, Plus, CreditCard, Upload, Truck, AlertTriangle, CheckCircle, Sparkles, Store } from 'lucide-react';
+import { useToast } from '../context/ToastContext';
+import { useAuth } from '../context/AuthContext';
+import api from '../api';
 import CheckoutMap from '../components/CheckoutMap';
 import PayHereCheckout from '../components/PayHereCheckout';
-import { useToast } from '../context/ToastContext';
+
+const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:8000';
+const token = localStorage.getItem('token');
 
 const inputStyle = {
+
   width: '100%',
   padding: '12px 14px',
   borderRadius: '8px',
@@ -20,6 +26,7 @@ const inputStyle = {
 
 function Cart() {
   const { addToast } = useToast();
+  const { isActive } = useAuth();
   const [cartData, setCartData] = useState({ items: [], total: 0 });
   const [paymentMethod, setPaymentMethod] = useState('credit');
   const [isPlacing, setIsPlacing] = useState(false);
@@ -87,37 +94,51 @@ function Cart() {
   const navigate = useNavigate();
 
   const fetchCart = async () => {
-    const token = localStorage.getItem('token');
     if (!token) return navigate('/login');
     try {
-      const res = await fetch('http://localhost:8000/cart/', { headers: { Authorization: `Bearer ${token}` } });
-      if (res.ok) setCartData(await res.json());
+      const res = await api.get('/cart/');
+      setCartData(res.data);
     } catch (e) { console.error(e); }
   };
 
   // ── Fetch recommendations from backend whenever cart changes ──────────────
   const fetchRecommendations = async (items) => {
     if (!items || items.length === 0) return;
-    const token = localStorage.getItem('token');
     if (!token) return;
-
-    // Extract product codes — stored as SKU "HIST-16096" or raw code
-    const codes = items.map(i =>
-      (i.sku || i.product_code || String(i.batch_id))
-        .replace(/^HIST-/, '')
-        .concat('.0')   // matrix uses "16096.0" format
-    );
 
     setRecoLoading(true);
     try {
-      const res = await fetch('http://localhost:8000/recommend', {
-        method:  'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-        body:    JSON.stringify({ cart_items: codes, top_n: 6 }),
-      });
-      if (res.ok) {
-        const data = await res.json();
-        setRecommendations(data.recommendations || []);
+      // 1. Try ML co-purchase recommendations first
+      const codes = items.map(i =>
+        (i.sku || i.product_code || String(i.batch_id))
+          .replace(/^HIST-/, '')
+          .concat('.0')
+      );
+      const res = await api.post('/recommend', { cart_items: codes, top_n: 6 });
+      const mlRecs = (res.status < 300 && res.data.recommendations) ? res.data.recommendations : [];
+
+      if (mlRecs.length > 0) {
+        setRecommendations(mlRecs.map(r => ({ ...r, _type: 'ml' })));
+      } else {
+        // 2. Fallback: show 5 products from the same category as the first cart item
+        const firstItem = items[0];
+        const category = firstItem?.category || firstItem?.category_name;
+        const excludeId = firstItem?.product_id || firstItem?.group_key;
+        if (category) {
+          const fallback = await api.get('/inventory/storefront/by-category', {
+            params: { category, exclude_id: excludeId, limit: 6 },
+            skipGlobal403: true,
+          });
+          const fallbackData = Array.isArray(fallback.data) ? fallback.data : [];
+          setRecommendations(fallbackData.map(p => ({
+            product_name: p.product_name,
+            score: 1,
+            image: p.image,
+            price: p.price,
+            group_key: p.group_key,
+            _type: 'category',
+          })));
+        }
       }
     } catch (e) {
       console.error('Reco fetch error:', e);
@@ -129,13 +150,12 @@ function Cart() {
   // Fetch admin delivery config once (on mount) and whenever tab is refocused
   const fetchShippingFee = async () => {
     try {
-      const res = await fetch('http://localhost:8000/orders/delivery-config');
-      if (res.ok) {
-        const cfg = await res.json();
-        setDeliveryConfig(cfg);
-        // configuredFee = base fee for Home Delivery card label (distance=0)
-        setConfiguredFee(computeFee(0, cfg));
-      }
+      // BUG-2 fix: api.get() is Axios — use res.data directly, not res.ok/res.json()
+      const res = await api.get('/orders/delivery-config');
+      const cfg = res.data;
+      setDeliveryConfig(cfg);
+      // configuredFee = base fee for Home Delivery card label (distance=0)
+      setConfiguredFee(computeFee(0, cfg));
     } catch (e) {
       // keep defaults
     }
@@ -168,12 +188,8 @@ function Cart() {
 
   // Pre-populate checkout form from user profile to reduce friction
   useEffect(() => {
-    const token = localStorage.getItem('token');
-    if (!token) return;
-    fetch('http://localhost:8000/users/me', {
-      headers: { Authorization: `Bearer ${token}` }
-    })
-      .then(r => r.ok ? r.json() : null)
+    api.get('/users/me')
+      .then(r => r.data)
       .then(profile => {
         if (!profile) return;
         setFirstName(prev => prev || profile.first_name || '');
@@ -191,6 +207,12 @@ function Cart() {
         }
       })
       .catch(() => {});
+  }, []);
+
+  // Fetch saved addresses for autofill dropdown
+  const [savedAddresses, setSavedAddresses] = useState([]);
+  useEffect(() => {
+    // Removed invalid /users/addresses call that caused 405 errors.
   }, []);
 
   const updateQuantity = async (batchId, newQty, availableQty) => {
@@ -214,19 +236,12 @@ function Cart() {
       const newTotal = updatedItems.reduce((sum, i) => sum + i.subtotal, 0);
       return { ...prev, items: updatedItems, total: +newTotal.toFixed(2) };
     });
-
-    const token = localStorage.getItem('token');
     try {
-      const res = await fetch('http://localhost:8000/cart/update', {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-        body: JSON.stringify({ batch_id: batchId, quantity: newQty }),
-      });
-      if (!res.ok) {
+      const res = await api.put('/cart/update', { batch_id: batchId, quantity: newQty });
+      if (res.status >= 300) {
         // Rollback: restore previous state and show error
         setCartData(prevData);
-        const err = await res.json().catch(() => ({}));
-        addToast(err.detail || 'Failed to update cart.', 'error');
+        addToast(res.data?.detail || 'Failed to update cart.', 'error');
       }
     } catch {
       setCartData(prevData);
@@ -245,6 +260,12 @@ function Cart() {
     if (!lastName.trim())  { addToast('Last name is required.',  'error'); return; }
     if (!email.trim())     { addToast('Email is required.',      'error'); return; }
     if (!phone.trim())     { addToast('Phone number is required.','error'); return; }
+    // Validate: 10-digit local or international format (+XX...)
+    const phoneRegex = /^(\+\d{1,4}[\s\-]?)?\d{7,14}$/;
+    if (!phoneRegex.test(phone.trim().replace(/\s/g, ''))) {
+      addToast('Please enter a valid phone number (10 digits or international format like +94711234567).', 'error');
+      return;
+    }
     if (!address.trim() && !mapAddress.trim()) { addToast('Address is required.', 'error'); return; }
     if (!city.trim())      { addToast('City is required.',       'error'); return; }
     if (!zip.trim())       { addToast('Postal code is required.','error'); return; }
@@ -265,10 +286,10 @@ function Cart() {
   // Coordinates already validated above (lines 224–227) — if we reach here they are set.
 
   setIsPlacing(true);
-  const token = localStorage.getItem('token');
   const formData = new FormData();
 
   formData.append('customer_name', `${firstName} ${lastName}`.trim());
+  formData.append('customer_phone', phone.trim());
   formData.append('delivery_type', deliveryType);
   formData.append(
     'delivery_address',
@@ -294,14 +315,10 @@ function Cart() {
   }
 
   try {
-    const res = await fetch('http://localhost:8000/orders/checkout', {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${token}` },
-      body: formData,
-    });
+    const res = await api.post('/orders/checkout', formData);
 
-    if (res.ok) {
-      const data = await res.json();
+    if (res.status < 300) {
+      const data = res.data;
       if (paymentMethod === 'credit') {
         // PayHere flow: store the new order_id and the component opens the popup
         setPendingOrderId(data.order_id);
@@ -310,11 +327,12 @@ function Cart() {
         navigate('/orders');
       }
     } else {
-      const err = await res.json().catch(() => ({}));
-      addToast('Checkout failed: ' + (err.detail || 'Unknown error'), 'error');
+      addToast('Checkout failed: ' + (res.data?.detail || 'Unknown error'), 'error');
     }
   } catch (err) {
-    addToast('Network error during checkout.', 'error');
+    const errorMsg = err.response?.data?.detail || err.message || 'Unknown network error';
+    console.error("Checkout exception:", err.response || err);
+    addToast('Checkout failed: ' + errorMsg, 'error');
   } finally {
     setIsPlacing(false);
   }
@@ -478,6 +496,25 @@ function Cart() {
 
                   <div style={{ marginTop: '14px' }}>
                     <label style={{ display: 'block', fontSize: '13px', fontWeight: '500', color: 'var(--text-main)', marginBottom: '6px' }}>Address</label>
+                    {savedAddresses.length > 0 && (
+                      <select
+                        onChange={e => {
+                          const sel = savedAddresses.find(a => String(a.id) === e.target.value);
+                          if (sel) {
+                            setAddress([sel.house_no_lane, sel.street_name].filter(Boolean).join(', '));
+                            setCity(sel.city || '');
+                            setZip(sel.postal_code || '');
+                          }
+                        }}
+                        defaultValue=""
+                        style={{ width: '100%', padding: '9px 12px', border: '1px solid var(--border-light)', borderRadius: '8px', fontSize: '14px', color: 'var(--text-muted)', marginBottom: '8px', backgroundColor: '#f0fdf4' }}
+                      >
+                        <option value="" disabled>📍 Use a saved address…</option>
+                        {savedAddresses.map(a => (
+                          <option key={a.id} value={String(a.id)}>{a.label || a.city}{a.is_default ? ' ★' : ''}</option>
+                        ))}
+                      </select>
+                    )}
                     <input required style={inputStyle} placeholder="123 Main Street, Apt 4B" value={address} onChange={e => setAddress(e.target.value)} />
                   </div>
 
@@ -649,11 +686,18 @@ function Cart() {
               </div>
             </div>
 
+            {/* UI-1: Proactively disable checkout for suspended accounts */}
+            {!isActive && (
+              <div style={{ padding: '12px', backgroundColor: '#fef2f2', borderRadius: '8px', border: '1px solid #fecaca', marginBottom: '12px', fontSize: '13px', color: '#dc2626', lineHeight: '1.5' }}>
+                ⚠️ Your account is suspended. You cannot place orders. Contact <strong>admin@ransara.com</strong> for help.
+              </div>
+            )}
+
             <button
               type="submit"
-              disabled={isPlacing}
+              disabled={isPlacing || !isActive}
               className="btn btn-primary"
-              style={{ width: '100%', padding: '14px', fontSize: '15px', borderRadius: '8px', justifyContent: 'center', opacity: isPlacing ? 0.7 : 1 }}
+              style={{ width: '100%', padding: '14px', fontSize: '15px', borderRadius: '8px', justifyContent: 'center', opacity: (isPlacing || !isActive) ? 0.5 : 1, cursor: !isActive ? 'not-allowed' : undefined }}
             >
               <CheckCircle size={17} />
               {isPlacing ? 'Placing Order...' : 'Place Order'}

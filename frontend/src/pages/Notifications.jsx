@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Bell, CheckCircle, Clock, Truck, AlertCircle, Package, ArrowRight, CheckCheck } from 'lucide-react';
+import api from '../api';
 
 const STATUS_META = {
   Delivered:          { color: '#00a247', bg: '#eefcf2', icon: CheckCircle },
@@ -85,30 +86,22 @@ function Notifications() {
   const navigate = useNavigate();
   const [notifications, setNotifications] = useState([]);
   const [loading, setLoading] = useState(true);
-  const API = import.meta.env.VITE_API_URL || 'http://localhost:8000';
 
   const loadNotifications = async () => {
-    const token = localStorage.getItem('token');
-    if (!token) { navigate('/login'); return; }
     try {
-      const res = await fetch(`${API}/orders/notifications`, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      if (res.ok) setNotifications(await res.json());
+      const res = await api.get('/orders/notifications');
+      setNotifications(res.data || []);
     } catch (e) {
       console.error('Failed to load notifications', e);
+      if (e.response?.status === 401) navigate('/login');
     } finally {
       setLoading(false);
     }
   };
 
   const markAllRead = async () => {
-    const token = localStorage.getItem('token');
     try {
-      await fetch(`${API}/orders/notifications/mark-read`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${token}` },
-      });
+      await api.post('/orders/notifications/mark-read');
       setNotifications(prev => prev.map(n => ({ ...n, is_read: true })));
     } catch (e) {
       console.error('Failed to mark notifications as read', e);

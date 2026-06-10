@@ -1,7 +1,8 @@
-import React, { useState, useEffect } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { Package, Clock, CheckCircle, Truck, AlertCircle, ShoppingBag, Star } from 'lucide-react';
+import React, { useState, useEffect, useRef } from 'react';
+import { useNavigate, useLocation } from 'react-router-dom';
+import { CheckCircle, Clock, Truck, AlertCircle, Package, ShoppingBag, Star } from 'lucide-react';
 import { useToast } from '../context/ToastContext';
+import api from '../api';
 
 const STATUS_STYLES = {
   Delivered:        { bg: '#eefcf2', color: '#00a247', icon: CheckCircle },
@@ -14,44 +15,38 @@ const STATUS_STYLES = {
 
 function Orders() {
   const navigate = useNavigate();
+  const location = useLocation();
   const { addToast } = useToast();
   const [orders, setOrders] = useState([]);
   const [loading, setLoading] = useState(true);
   const [driverRatings, setDriverRatings] = useState({});
   const [eligibleProducts, setEligibleProducts] = useState([]);
 
-  useEffect(() => {
-  const token = localStorage.getItem('token');
-  if (!token) {
-    navigate('/login');
-    return;
-  }
+  // UI-4: Payment confirmation polling banner
+  const searchParams = new URLSearchParams(location.search);
+  const paymentSuccess = searchParams.get('payment') === 'success';
+  const [pollingDone, setPollingDone] = useState(false);
+  const pollRef = useRef(null);
 
-  const loadData = async () => {
+  const token = localStorage.getItem('token');
+
+  useEffect(() => {
+    if (!token) {
+      navigate('/login');
+      return;
+    }
+
+    const loadData = async () => {
     try {
       setLoading(true);
 
-      const ordersRes = await fetch('http://localhost:8000/orders/my', {
-        headers: { Authorization: `Bearer ${token}` }
-      });
+      const ordersRes = await api.get('/orders/my');
+      setOrders(Array.isArray(ordersRes.data) ? ordersRes.data : []);
 
-      if (ordersRes.ok) {
-        const ordersData = await ordersRes.json();
-        console.log('orders API:', ordersData);
-        setOrders(Array.isArray(ordersData) ? ordersData : []);
-      } else {
-        setOrders([]);
-      }
-
-      const eligibleRes = await fetch('http://localhost:8000/feedback/eligible-products', {
-        headers: { Authorization: `Bearer ${token}` }
-      });
-
-      if (eligibleRes.ok) {
-        const eligibleData = await eligibleRes.json();
-        console.log('eligibleProducts API:', eligibleData);
-        setEligibleProducts(Array.isArray(eligibleData) ? eligibleData : []);
-      } else {
+      try {
+        const eligibleRes = await api.get('/feedback/eligible-products');
+        setEligibleProducts(Array.isArray(eligibleRes.data) ? eligibleRes.data : []);
+      } catch {
         setEligibleProducts([]);
       }
     } catch (error) {
@@ -66,15 +61,34 @@ function Orders() {
   loadData();
 }, [navigate]);
 
-  const rateDriver = async (orderId, driverId, rating) => {
-    const token = localStorage.getItem('token');
+// UI-4: Poll every 3s for up to 60s until a pending order becomes Processing
+useEffect(() => {
+  if (!paymentSuccess || pollingDone) return;
+  pollRef.current = setInterval(async () => {
     try {
-      const res = await fetch(`http://localhost:8000/users/drivers/${driverId}/rate`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-        body: JSON.stringify({ rating })
-      });
-      if (res.ok) {
+      const res = await api.get('/orders/my');
+      const data = Array.isArray(res.data) ? res.data : [];
+      const hasProcessing = data.some(o => o.status === 'Processing');
+      if (hasProcessing) {
+        setOrders(data);
+        setPollingDone(true);
+        clearInterval(pollRef.current);
+        addToast('Payment confirmed! Your order is now being processed.', 'success');
+      }
+    } catch { /* ignore */ }
+  }, 3000);
+  // Stop polling after 60s to avoid indefinite background requests
+  const timeout = setTimeout(() => {
+    clearInterval(pollRef.current);
+    setPollingDone(true);
+  }, 60000);
+  return () => { clearInterval(pollRef.current); clearTimeout(timeout); };
+}, [paymentSuccess, pollingDone]);
+
+  const rateDriver = async (orderId, driverId, rating) => {
+    try {
+      const res = await api.post(`/users/drivers/${driverId}/rate`, { rating });
+      if (res.status < 300) {
         setDriverRatings(prev => ({ ...prev, [orderId]: rating }));
         addToast('Thank you for rating the driver!', 'success');
       }
@@ -108,6 +122,30 @@ function Orders() {
 
   return (
     <div style={{ padding: '30px 0 60px' }}>
+      {/* UI-4: Payment confirmation polling banner */}
+      {paymentSuccess && !pollingDone && (
+        <div style={{
+          display: 'flex', alignItems: 'center', gap: '14px',
+          padding: '16px 20px', marginBottom: '24px',
+          backgroundColor: '#f0fdf4', border: '1px solid #bbf7d0',
+          borderRadius: '12px', fontSize: '14px', color: '#15803d'
+        }}>
+          <div style={{ width: '20px', height: '20px', border: '2px solid #15803d', borderTopColor: 'transparent', borderRadius: '50%', animation: 'spin 0.8s linear infinite', flexShrink: 0 }} />
+          <span><strong>Confirming your payment…</strong> Please wait while we verify your transaction with PayHere.</span>
+          <style>{`@keyframes spin { to { transform: rotate(360deg); } }`}</style>
+        </div>
+      )}
+      {paymentSuccess && pollingDone && (
+        <div style={{
+          display: 'flex', alignItems: 'center', gap: '14px',
+          padding: '16px 20px', marginBottom: '24px',
+          backgroundColor: '#f0fdf4', border: '1px solid #bbf7d0',
+          borderRadius: '12px', fontSize: '14px', color: '#15803d'
+        }}>
+          <CheckCircle size={20} />
+          <span><strong>Payment received!</strong> Your order is now being processed.</span>
+        </div>
+      )}
       <div style={{ marginBottom: '28px' }}>
         <h1 style={{ fontSize: '26px', fontWeight: '700', color: 'var(--text-main)', marginBottom: '6px' }}>My Orders</h1>
         <p style={{ color: 'var(--text-muted)', fontSize: '14px' }}>{orders.length} order{orders.length !== 1 ? 's' : ''} placed</p>

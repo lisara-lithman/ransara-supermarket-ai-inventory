@@ -1,10 +1,15 @@
 import React, { useState } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
-import { UserPlus, Mail, Lock, User, CheckCircle } from 'lucide-react';
+import { User, Mail, Lock, CheckCircle, UserPlus } from 'lucide-react';
 import { GoogleLogin } from '@react-oauth/google';
+import { useAuth } from '../context/AuthContext';
+import api from '../api';
+
+const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:8000';
 
 export default function Register() {
   const navigate = useNavigate();
+  const { login } = useAuth();
   const [form, setForm] = useState({ first_name: '', last_name: '', email: '', password: '', confirm_password: '' });
   const [error, setError] = useState('');
   const [success, setSuccess] = useState(false);
@@ -16,45 +21,45 @@ export default function Register() {
     e.preventDefault();
     setError('');
     if (form.password !== form.confirm_password) { setError('Passwords do not match'); return; }
-    const pwdRegex = /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[!@#$%^&*()_\-+=\[\]{}|;':",./<>?`~])[A-Za-z\d!@#$%^&*()_\-+=\[\]{}|;':",./<>?`~]{8,}$/;
+    const pwdRegex = /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[!@#$%^&*()_\-+=[\]{}|;':",./<>?`~])[A-Za-z\d!@#$%^&*()_\-+=[\]{}|;':",./<>?`~]{8,}$/;
     if (!pwdRegex.test(form.password)) {
       setError('Password must be at least 8 chars long and contain an uppercase, lowercase, number, and special character');
       return;
     }
     setLoading(true);
     try {
-      const res = await fetch('http://localhost:8000/users/register', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ first_name: form.first_name, last_name: form.last_name, email: form.email, password: form.password, role: 'customer' }),
+      const res = await api.post('/users/register', { 
+        first_name: form.first_name, 
+        last_name: form.last_name, 
+        email: form.email, 
+        password: form.password, 
+        role: 'customer' 
       });
-      if (res.ok) {
+      if (res.status < 300) {
         setSuccess(true);
         setTimeout(() => navigate('/login'), 2500);
       } else {
-        const err = await res.json();
-        setError(err.detail || 'Registration failed');
+        setError(res.data.detail || 'Registration failed');
       }
     } catch { setError('Network error. Please try again.'); }
     finally { setLoading(false); }
   };
 
+  // BUG-1 fix: Use AuthContext.login() so the global auth state is updated correctly.
+  // Previously wrote localStorage directly, leaving the context out of sync on Google OAuth.
   const handleGoogleSuccess = async (credentialResponse) => {
     try {
-      const res = await fetch('http://localhost:8000/users/google-login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ credential: credentialResponse.credential }),
-      });
-      const data = await res.json();
-      if (res.ok) {
-        localStorage.setItem('token', data.access_token);
-        localStorage.setItem('role', data.role);
-        localStorage.setItem('isActive', String(data.is_active));
-        localStorage.setItem('user_id', String(data.user.id));
+      const res = await api.post('/users/google-login', { credential: credentialResponse.credential });
+      const data = res.data;
+      if (res.status < 300) {
+        login(data.access_token, {
+          ...data.user,
+          role: data.role,
+          is_active: data.is_active,
+        });
         setSuccess(true);
         setTimeout(() => {
-            window.location.href = data.role === 'admin' ? '/admin' : '/';
+          navigate(data.role === 'admin' ? '/admin' : '/');
         }, 1500);
       } else {
         setError(data.detail || 'Google Login failed');
@@ -111,8 +116,31 @@ export default function Register() {
 
             <div style={{ position: 'relative' }}>
               <Lock size={15} color="var(--text-light)" style={{ position: 'absolute', left: '13px', top: '50%', transform: 'translateY(-50%)', pointerEvents: 'none' }} />
-              <input style={inputStyle} name="password" type="password" placeholder="Password (min. 6 characters)" value={form.password} onChange={handle} required />
+              <input style={inputStyle} name="password" type="password" placeholder="Min 8 chars · uppercase, number, special char" value={form.password} onChange={handle} required />
             </div>
+
+            {form.password && (
+              <div style={{ backgroundColor: '#f9fafb', padding: '12px', borderRadius: '8px', border: '1px solid var(--border-light)', fontSize: '12px' }}>
+                <div style={{ marginBottom: '8px', fontWeight: '600', color: 'var(--text-main)' }}>Password Strength:</div>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
+                  <div style={{ color: form.password.length >= 8 ? '#16a34a' : 'var(--text-light)', display: 'flex', alignItems: 'center', gap: '6px', transition: 'color 0.2s' }}>
+                    {form.password.length >= 8 ? <CheckCircle size={14} /> : <div style={{ width: '14px', height: '14px', borderRadius: '50%', border: '1.5px solid var(--text-light)' }} />} 8+ characters
+                  </div>
+                  <div style={{ color: /[A-Z]/.test(form.password) ? '#16a34a' : 'var(--text-light)', display: 'flex', alignItems: 'center', gap: '6px', transition: 'color 0.2s' }}>
+                    {/[A-Z]/.test(form.password) ? <CheckCircle size={14} /> : <div style={{ width: '14px', height: '14px', borderRadius: '50%', border: '1.5px solid var(--text-light)' }} />} Uppercase
+                  </div>
+                  <div style={{ color: /[a-z]/.test(form.password) ? '#16a34a' : 'var(--text-light)', display: 'flex', alignItems: 'center', gap: '6px', transition: 'color 0.2s' }}>
+                    {/[a-z]/.test(form.password) ? <CheckCircle size={14} /> : <div style={{ width: '14px', height: '14px', borderRadius: '50%', border: '1.5px solid var(--text-light)' }} />} Lowercase
+                  </div>
+                  <div style={{ color: /\d/.test(form.password) ? '#16a34a' : 'var(--text-light)', display: 'flex', alignItems: 'center', gap: '6px', transition: 'color 0.2s' }}>
+                    {/\d/.test(form.password) ? <CheckCircle size={14} /> : <div style={{ width: '14px', height: '14px', borderRadius: '50%', border: '1.5px solid var(--text-light)' }} />} Number
+                  </div>
+                  <div style={{ color: /[!@#$%^&*()_\-+=\[\]{}|;':",.\/<>?`~]/.test(form.password) ? '#16a34a' : 'var(--text-light)', display: 'flex', alignItems: 'center', gap: '6px', gridColumn: 'span 2', transition: 'color 0.2s' }}>
+                    {/[!@#$%^&*()_\-+=\[\]{}|;':",.\/<>?`~]/.test(form.password) ? <CheckCircle size={14} /> : <div style={{ width: '14px', height: '14px', borderRadius: '50%', border: '1.5px solid var(--text-light)' }} />} Special character (!@#$%...)
+                  </div>
+                </div>
+              </div>
+            )}
 
             <div style={{ position: 'relative' }}>
               <Lock size={15} color="var(--text-light)" style={{ position: 'absolute', left: '13px', top: '50%', transform: 'translateY(-50%)', pointerEvents: 'none' }} />

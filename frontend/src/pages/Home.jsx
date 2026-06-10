@@ -1,7 +1,8 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { ShoppingCart, Plus, Minus, Search, Filter, Tag } from 'lucide-react';
+import { ShoppingCart, Minus, Plus, Tag, Filter, Search } from 'lucide-react';
 import { useToast } from '../context/ToastContext';
+import api from '../api';
 
 const cardStyle = {
   backgroundColor: 'white',
@@ -155,8 +156,8 @@ function Home() {
 
 
   useEffect(() => {
-    fetch('http://localhost:8000/inventory/storefront')
-      .then(r => r.ok ? r.json() : [])
+    api.get('/inventory/storefront')
+      .then(r => r.data)
       .then(data => {
         setStoreItems(data);
         if (data.length > 0) {
@@ -179,20 +180,20 @@ function Home() {
   };
 
   const handleAddToCart = async (item) => {
-    const token = localStorage.getItem('token');
-    if (!token) { navigate('/login'); return; }
+    const currentToken = localStorage.getItem('token');
+    if (!currentToken) { navigate('/login'); return; }
+    
     const qty = quantities[item.group_key] || 1;
     try {
-      const res = await fetch('http://localhost:8000/cart/add', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-        body: JSON.stringify({ batch_id: item.primary_batch_id, quantity: qty }),
+      const res = await api.post('/cart/add', {
+        batch_id: item.primary_batch_id,
+        quantity: qty
       });
-      if (res.ok) {
+      if (res.status < 300) {
         showToast(`Added ${qty}x ${item.product_name} to cart!`);
         setQuantities(prev => ({ ...prev, [item.group_key]: 1 }));
       } else {
-        const err = await res.json();
+        const err = res.data;
         showToast(err.detail || 'Failed to add to cart', 'error');
       }
     } catch { showToast('Network error', 'error'); }

@@ -2,44 +2,49 @@
   "best_model": "RandomForest",
   "composite_score": 0.0003,
   "metrics": {
-    "MAE": 2.2381,
-    "RMSE": 4.1158,
+    "MAE": 2.2385,
+    "RMSE": 4.1163,
     "MAPE%": 34.57,
-    "WAPE%": 20.06,
+    "WAPE%": 20.07,
     "R2": 0.8971
   },
   "ranking": [
     {
       "model": "RandomForest",
-      "composite_score": 0.0002815161495242308,
-      "RMSE": 4.1158,
+      "composite_score": 0.00027817035560371884,
+      "MAE": 2.2385,
+      "RMSE": 4.1163,
       "MAPE%": 34.57,
       "R2": 0.8971
     },
     {
-      "model": "LightGBM",
-      "composite_score": 0.006803685329553515,
-      "RMSE": 3.9444,
-      "MAPE%": 36.49,
-      "R2": 0.9055
+      "model": "XGBoost",
+      "composite_score": 0.006165839829907874,
+      "MAE": 2.2238,
+      "RMSE": 3.9463,
+      "MAPE%": 36.31,
+      "R2": 0.9054
     },
     {
-      "model": "XGBoost",
-      "composite_score": 0.008405002894822529,
-      "RMSE": 3.9492,
-      "MAPE%": 36.94,
-      "R2": 0.9053
+      "model": "LightGBM",
+      "composite_score": 0.007139364246999442,
+      "MAE": 2.2575,
+      "RMSE": 3.9558,
+      "MAPE%": 36.58,
+      "R2": 0.9049
     },
     {
       "model": "LinearRegression",
-      "composite_score": 0.3164376058358743,
+      "composite_score": 0.3164343897058941,
+      "MAE": 4.5305,
       "RMSE": 7.4318,
       "MAPE%": 121.59,
       "R2": 0.6645
     },
     {
       "model": "Prophet",
-      "composite_score": 0.685562052115493,
+      "composite_score": 0.6855609830891946,
+      "MAE": 197432.4017,
       "RMSE": 229326.6899,
       "MAPE%": 94.13,
       "R2": -3.2581
@@ -47,7 +52,8 @@
     {
       "model": "SARIMA",
       "composite_score": 1.0,
-      "RMSE": 273746.9433,
+      "MAE": 249003.0171,
+      "RMSE": 273746.9876,
       "MAPE%": 147.45,
       "R2": -5.0675
     }

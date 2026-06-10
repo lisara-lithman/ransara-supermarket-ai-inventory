@@ -1,3 +1,8 @@
+import React, { useState, useEffect, useRef } from 'react';
+import { CreditCard, Loader, CheckCircle, AlertCircle } from 'lucide-react';
+
+const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:8000';
+
 /**
  * PayHereCheckout.jsx
  * -------------------
@@ -10,10 +15,6 @@
  *
  * The merchant_secret is NEVER sent to this component — it stays on the server.
  */
-
-import React, { useEffect, useRef, useState } from 'react';
-import { CreditCard, Loader, AlertCircle, CheckCircle } from 'lucide-react';
-
 const PAYHERE_SDK_URL = import.meta.env.VITE_PAYHERE_SANDBOX === 'true'
   ? 'https://www.payhere.lk/lib/payhere.js'
   : 'https://www.payhere.lk/lib/payhere.js';  // same URL, sandbox toggled via merchant config
@@ -63,7 +64,7 @@ export default function PayHereCheckout({ orderId, token, onSuccess, onCancel, o
         return;
       }
       try {
-        const res = await fetch(`http://localhost:8000/payment/status/${orderId}`, {
+        const res = await fetch(`${API_URL}/payment/status/${orderId}`, {
           headers: { Authorization: `Bearer ${token}` },
         });
         if (!res.ok) return;
@@ -91,7 +92,7 @@ export default function PayHereCheckout({ orderId, token, onSuccess, onCancel, o
       await loadPayHereSDK();
 
       // 2. Get server-generated payload + hash
-      const res = await fetch('http://localhost:8000/payment/initiate', {
+      const res = await fetch(API_URL + '/payment/initiate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
         body: JSON.stringify({ order_id: orderId, currency: 'LKR' }),
@@ -103,9 +104,17 @@ export default function PayHereCheckout({ orderId, token, onSuccess, onCancel, o
       const payload = await res.json();
 
       // 3. Attach PayHere event handlers
-      window.payhere.onCompleted = () => {
-        // onCompleted fires when the popup UI closes — NOT a payment confirmation.
-        // Do NOT trust this event alone. Start polling for the actual webhook result.
+      window.payhere.onCompleted = async () => {
+        // onCompleted fires when the popup UI closes.
+        // For local development, trigger our mock webhook since PayHere can't reach localhost
+        if (API_URL.includes('localhost') || API_URL.includes('127.0.0.1')) {
+          try {
+            await fetch(`${API_URL}/payment/mock-webhook/${orderId}`, {
+              method: 'POST',
+              headers: { Authorization: `Bearer ${token}` }
+            });
+          } catch (e) { console.error('Mock webhook failed', e); }
+        }
         startPolling();
       };
       window.payhere.onDismissed = () => {

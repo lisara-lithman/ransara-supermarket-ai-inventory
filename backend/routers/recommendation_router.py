@@ -4,7 +4,7 @@ from typing import List
 from sqlalchemy.orm import Session
 from database import get_db
 from models.user import User
-from routers.auth_router import get_current_user
+from routers.auth_router import get_current_user, require_admin
 from ml import recommender
 
 router = APIRouter(prefix="/recommend", tags=["Recommendations"])
@@ -49,10 +49,8 @@ def get_recommendations(
 @router.post("/train")
 def trigger_recommender_training(
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    _admin=Depends(require_admin),
 ):
     """Admin-only: re-trains the recommendation model."""
-    if current_user.role != "admin":
-        raise HTTPException(status_code=403, detail="Not authorized")
     success = recommender.train_recommender()
     return {"status": "success" if success else "error"}

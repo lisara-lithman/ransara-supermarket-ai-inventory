@@ -1,5 +1,8 @@
 import React, { useState, useEffect } from 'react';
-import { Star, Reply, AlertTriangle, MessageSquare, Search, Pencil, Trash2 } from 'lucide-react';
+import { MessageSquare, Star, CheckCircle, XCircle, Search, Reply, AlertTriangle, Pencil, Trash2 } from 'lucide-react';
+import api from '../api';
+import { useToast } from '../context/ToastContext';
+
 function StarRating({ value }) {
   return (
     <div style={{ display: 'flex', gap: '2px' }}>
@@ -11,6 +14,7 @@ function StarRating({ value }) {
 }
 
 export default function AdminFeedback() {
+  const { addToast } = useToast();
   const [feedbacks, setFeedbacks] = useState([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
@@ -18,40 +22,25 @@ export default function AdminFeedback() {
   const [stats, setStats] = useState(null);
   const [editingReplyId, setEditingReplyId] = useState(null);
   const [editingReplyText, setEditingReplyText] = useState('');
-
-  const token = localStorage.getItem('token');
-
   const fetchAll = () => {
     setLoading(true);
     Promise.all([
-      fetch('http://localhost:8000/feedback/', { headers: { Authorization: `Bearer ${token}` } }).then(r => r.ok ? r.json() : []),
-      fetch('http://localhost:8000/feedback/stats', { headers: { Authorization: `Bearer ${token}` } }).then(r => r.ok ? r.json() : null),
-    ]).then(([data, statsData]) => {
-      setFeedbacks(data);
-      setStats(statsData);
+      api.get('/feedback/'),
+      api.get('/feedback/stats'),
+    ]).then(([feedbackRes, statsRes]) => {
+      setFeedbacks(feedbackRes.data || []);
+      setStats(statsRes.data);
     }).finally(() => setLoading(false));
   };
 
   useEffect(() => { fetchAll(); }, []);
 
   const handleReply = async (id) => {
-  const reply = replyInputs[id]?.trim();
-  if (!reply) return;
-
-  await fetch(`http://localhost:8000/feedback/${id}/reply`, {
-    method: 'PUT',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${token}`
-    },
-    body: JSON.stringify({ reply }),
-  });
-
-  fetchAll();
-  setReplyInputs(prev => ({
-    ...prev,
-    [id]: ''
-  }));
+    const reply = replyInputs[id]?.trim();
+    if (!reply) return;
+    await api.put(`/feedback/${id}/reply`, { reply });
+    fetchAll();
+    setReplyInputs(prev => ({ ...prev, [id]: '' }));
   };
 
   const filtered = feedbacks.filter(fb =>
@@ -73,16 +62,7 @@ const cancelReplyEdit = () => {
 const handleReplyUpdate = async (id) => {
   const reply = editingReplyText.trim();
   if (!reply) return;
-
-  await fetch(`http://localhost:8000/feedback/${id}/reply`, {
-    method: 'PUT',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${token}`
-    },
-    body: JSON.stringify({ reply }),
-  });
-
+  await api.put(`/feedback/${id}/reply`, { reply });
   setEditingReplyId(null);
   setEditingReplyText('');
   fetchAll();
@@ -91,33 +71,14 @@ const handleReplyUpdate = async (id) => {
 const handleReplyDelete = async (id) => {
   const confirmed = window.confirm('Are you sure you want to delete this reply?');
   if (!confirmed) return;
-
   try {
-    const res = await fetch(`http://localhost:8000/feedback/${id}/reply`, {
-      method: 'PUT',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`
-      },
-      body: JSON.stringify({ reply: '' }),
-    });
-
-    const data = await res.json();
-
-    if (!res.ok) {
-      alert(data.detail || 'Failed to delete reply');
-      return;
-    }
-
+    await api.put(`/feedback/${id}/reply`, { reply: '' });
     setEditingReplyId(null);
     setEditingReplyText('');
-    setReplyInputs(prev => ({
-      ...prev,
-      [id]: ''
-    }));
+    setReplyInputs(prev => ({ ...prev, [id]: '' }));
     fetchAll();
   } catch {
-    alert('Network error while deleting reply');
+    addToast('Network error while deleting reply', 'error');
   }
 };
   return (

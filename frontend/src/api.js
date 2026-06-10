@@ -16,6 +16,9 @@ api.interceptors.request.use(
     if (token) {
       config.headers.Authorization = `Bearer ${token}`;
     }
+    if (config.data instanceof FormData) {
+      delete config.headers['Content-Type'];
+    }
     return config;
   },
   (error) => {
@@ -27,13 +30,21 @@ api.interceptors.request.use(
 api.interceptors.response.use(
   (response) => response,
   (error) => {
-    if (error.response?.status === 401) {
-      // Clear auth data and redirect to login
+    const status = error.response?.status;
+    // Allow individual requests to opt out of the global redirect
+    // by setting { skipGlobal403: true } in their request config.
+    const skipGlobal403 = error.config?.skipGlobal403;
+    if (status === 401) {
+      // Session expired or not authenticated → branded error page
       localStorage.removeItem('token');
       localStorage.removeItem('role');
       localStorage.removeItem('user_id');
       localStorage.removeItem('isActive');
-      window.location.href = '/login';
+      window.location.href = '/401';
+    } else if (status === 403 && !skipGlobal403) {
+      // Authenticated but not authorised → branded error page
+      // Only redirect if this is a role-level denial, not a data-fetch 403.
+      window.location.href = '/403';
     }
     return Promise.reject(error);
   }

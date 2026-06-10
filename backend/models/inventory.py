@@ -35,7 +35,10 @@ class Product(Base):
     unit_of_measure = Column(String(20), nullable=False, default="Units")
     
     # NEW: Store keywords as a comma-separated string (e.g., "Candy,Mint,Fresh")
-    keywords = Column(Text, nullable=True) 
+    keywords = Column(Text, nullable=True)
+
+    # Low stock alert threshold — notify admin when quantity drops below this
+    low_stock_threshold = Column(Float, default=10.0, nullable=False, server_default='10')
 
     # CHANGED: Now a list of categories
     categories = relationship("Category", secondary=product_category_association, back_populates="products")

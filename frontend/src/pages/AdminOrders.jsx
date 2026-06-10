@@ -1,6 +1,9 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
+import { Package, Search, ChevronLeft, ChevronRight, RefreshCw, Truck, CheckCircle, Clock, XCircle, AlertCircle, Eye, ChevronDown, ChevronUp, FileText, Filter, X } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
-import { Package, RefreshCw, X, FileText, Search, ChevronLeft, ChevronRight, Filter } from 'lucide-react';
+import api from '../api';
+
+const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:8000';
 
 const STATUS_OPTIONS = ['All', 'Pending', 'Processing', 'Out for Delivery', 'Completed', 'Cancelled'];
 const STATUS_BADGE = {
@@ -29,24 +32,18 @@ function AdminOrders() {
   const navigate = useNavigate();
 
   const fetchOrders = useCallback(async (pg = page, sf = statusFilter, sBy = sortField, sDir = sortOrder, q = searchTerm) => {
-    const token = localStorage.getItem('token');
-    if (!token) return navigate('/login');
     setLoading(true);
     try {
       const params = new URLSearchParams({ page: pg, page_size: PAGE_SIZE, sort_by: sBy, sort_dir: sDir });
       if (sf && sf !== 'All') params.set('status', sf);
       if (q && q.trim()) params.set('search', q.trim());
-      const res = await fetch(`http://localhost:8000/orders/?${params}`, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      if (res.ok) {
-        const data = await res.json();
-        setOrders(data.orders ?? data);        // backward-compat
-        setTotal(data.total ?? (data.orders ?? data).length);
-      }
+      const res = await api.get(`/orders/?${params}`);
+      const data = res.data;
+      setOrders(data.orders ?? data);        // backward-compat
+      setTotal(data.total ?? (data.orders ?? data).length);
     } catch (e) { console.error(e); }
     finally { setLoading(false); }
-  }, [navigate, page, statusFilter, sortField, sortOrder, searchTerm]);
+  }, [page, statusFilter, sortField, sortOrder, searchTerm]);
 
   useEffect(() => { fetchOrders(page, statusFilter, sortField, sortOrder, searchTerm); }, [page, statusFilter, sortField, sortOrder]);
 
@@ -67,12 +64,9 @@ function AdminOrders() {
   useEffect(() => { if (selectedOrder) fetchAvailableDrivers(); }, [selectedOrder]);
 
   const fetchAvailableDrivers = async () => {
-    const token = localStorage.getItem('token');
     try {
-      const res = await fetch('http://localhost:8000/orders/drivers/available', {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      if (res.ok) setAvailableDrivers(await res.json());
+      const res = await api.get('/orders/drivers/available');
+      setAvailableDrivers(res.data);
     } catch (err) { console.error(err); }
   };
 
@@ -84,36 +78,20 @@ function AdminOrders() {
   const assignDriver = async (orderId, driverId) => {
     if (!driverId) return;
     setAssigning(true);
-    const token = localStorage.getItem('token');
     try {
-      const res = await fetch(`http://localhost:8000/orders/${orderId}/assign-driver`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-        body: JSON.stringify({ driver_id: parseInt(driverId) }),
-      });
-      if (res.ok) {
-        fetchOrders();
-        setSelectedOrder(null);
-      } else { console.error('Failed to assign driver.'); }
-    } catch (err) { console.error(err); }
+      await api.put(`/orders/${orderId}/assign-driver`, { driver_id: parseInt(driverId) });
+      fetchOrders();
+      setSelectedOrder(null);
+    } catch (err) { console.error(err); console.error('Failed to assign driver.'); }
     finally { setAssigning(false); }
   };
 
   const updateOrderStatus = async (orderId, newStatus) => {
-    const token = localStorage.getItem('token');
     try {
-      const res = await fetch(`http://localhost:8000/orders/${orderId}/status`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-        body: JSON.stringify({ status: newStatus }),
-      });
-      if (res.ok) {
-        setOrders(orders.map(o => o.id === orderId ? { ...o, current_status: newStatus } : o));
-        if (selectedOrder?.id === orderId) setSelectedOrder({ ...selectedOrder, current_status: newStatus });
-      } else {
-        console.error('Failed to update status');
-      }
-    } catch (e) { console.error(e); }
+      await api.put(`/orders/${orderId}/status`, { status: newStatus });
+      setOrders(orders.map(o => o.id === orderId ? { ...o, current_status: newStatus } : o));
+      if (selectedOrder?.id === orderId) setSelectedOrder({ ...selectedOrder, current_status: newStatus });
+    } catch (e) { console.error(e); console.error('Failed to update status'); }
   };
 
   const getStatusBadge = (status) => {
@@ -306,7 +284,7 @@ function AdminOrders() {
                           selectedOrder.payment_slip_status === 'rejected' ? '✗ Rejected' : '⏳ Pending'}
                       </span>
                     </div>
-                    <a href={`http://localhost:8000/payment-slips/${selectedOrder.payment_slip_url.split('/').pop()}`}
+                    <a href={`${API_URL}/payment-slips/${selectedOrder.payment_slip_url.split('/').pop()}`}
                       target="_blank" rel="noopener noreferrer" className="btn btn-primary"
                       style={{ padding: '5px 10px', textDecoration: 'none', fontSize: '12px', display: 'inline-flex', marginBottom: '6px' }}>
                       <FileText size={13} /> View Slip
@@ -319,18 +297,13 @@ function AdminOrders() {
                               background: action === 'approve' ? '#d4edda' : '#f8d7da',
                               color: action === 'approve' ? '#155724' : '#721c24' }}
                             onClick={async () => {
-                              const token = localStorage.getItem('token');
-                              const res = await fetch(`http://localhost:8000/orders/${selectedOrder.id}/review-slip`, {
-                                method: 'PUT',
-                                headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-                                body: JSON.stringify({ action }),
-                              });
-                              if (res.ok) {
-                                const data = await res.json();
+                              try {
+                                const res = await api.put(`/orders/${selectedOrder.id}/review-slip`, { action });
+                                const data = res.data;
                                 const updated = { ...selectedOrder, payment_slip_status: action === 'approve' ? 'approved' : 'rejected', current_status: data.new_status || selectedOrder.current_status };
                                 setSelectedOrder(updated);
                                 setOrders(orders.map(o => o.id === selectedOrder.id ? updated : o));
-                              }
+                              } catch (e) { console.error(e); }
                             }}>
                             {action === 'approve' ? 'Approve' : 'Reject'}
                           </button>

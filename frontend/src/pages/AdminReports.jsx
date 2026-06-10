@@ -1,5 +1,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { TrendingUp, BarChart2, ShoppingBag, DollarSign, Loader2, Calendar, RefreshCw } from 'lucide-react';
+import { BarChart2, TrendingUp, ShoppingCart, Calendar, RefreshCw, DollarSign, ShoppingBag, Loader2 } from 'lucide-react';
+import api from '../api';
+
 
 const STATUS_COLORS = {
   Pending:            '#f59e0b',
@@ -109,13 +111,9 @@ export default function AdminReports() {
 
   const fetchReports = useCallback(async (from, to) => {
     setLoading(true);
-    const token = localStorage.getItem('token');
     try {
-      const res = await fetch(
-        `http://localhost:8000/orders/reports?from_date=${from}&to_date=${to}`,
-        { headers: { Authorization: `Bearer ${token}` } }
-      );
-      if (res.ok) setData(await res.json());
+      const res = await api.get(`/orders/reports?from_date=${from}&to_date=${to}`);
+      setData(res.data);
     } catch (e) { console.error(e); }
     finally { setLoading(false); }
   }, []);

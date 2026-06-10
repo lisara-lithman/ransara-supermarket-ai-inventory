@@ -11,7 +11,7 @@ import pickle
 import os
 from models.feedback_product import FeedbackProduct
 from sqlalchemy import func
-from routers.auth_router import get_current_user
+from routers.auth_router import get_current_user, require_admin
 from pydantic import BaseModel
 from datetime import datetime, timezone
 from html import escape
@@ -109,7 +109,7 @@ def get_purchased_products_for_user(db: Session, user_id: int):
 
     return purchased_products
 @router.post("/analyze")
-def analyze_feedback(request: FeedbackRequest):
+def analyze_feedback(request: FeedbackRequest, current_user: User = Depends(get_current_user)):
     offensive = contains_offensive_text(request.text)
     return {
         "text": request.text,
@@ -140,7 +140,7 @@ def submit_feedback(
 
     if not purchased_products:
         raise HTTPException(
-            status_code=403,
+            status_code=400,
             detail="You can only leave feedback after purchasing products"
         )
 
@@ -156,7 +156,7 @@ def submit_feedback(
         invalid_ids = [pid for pid in selected_product_ids if pid not in purchased_map]
         if invalid_ids:
             raise HTTPException(
-                status_code=403,
+                status_code=400,
                 detail="You can only leave feedback for products you purchased"
             )
 
@@ -214,7 +214,9 @@ def my_feedbacks(
         .order_by(Feedback.created_at.desc())
         .all()
     )
-    return [_fb_to_dict(fb, is_admin=(current_user.role == "admin")) for fb in feedbacks]
+    # Users can always see their own messages (even if flagged)
+    # Pass is_owner=True so the dict helper shows the original text
+    return [_fb_to_dict(fb, is_admin=True) for fb in feedbacks]
 
 @router.get("/")
 def all_feedbacks(
@@ -223,6 +225,8 @@ def all_feedbacks(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    """Returns all feedback. Admins see full content; regular users see offensive content hidden."""
+    is_admin = current_user.role == "admin"
     feedbacks = (
         db.query(Feedback)
         .order_by(Feedback.created_at.desc())
@@ -230,8 +234,6 @@ def all_feedbacks(
         .limit(limit)
         .all()
     )
-
-    is_admin = current_user.role == "admin"
     return [_fb_to_dict(fb, is_admin=is_admin) for fb in feedbacks]
 
 @router.put("/{feedback_id}")
@@ -255,9 +257,11 @@ def update_feedback(
     if data.rating < 1 or data.rating > 5:
         raise HTTPException(status_code=400, detail="Rating must be between 1 and 5")
 
-    is_offensive = contains_offensive_text(data.message)
+    # Sanitize updated message to prevent XSS (same as submit_feedback)
+    sanitized_message = sanitize_input(data.message)
+    is_offensive = contains_offensive_text(sanitized_message)
 
-    fb.message = data.message.strip()
+    fb.message = sanitized_message
     fb.rating = data.rating
     fb.offensive = is_offensive
 
@@ -317,7 +321,7 @@ def update_reply(
         "replied_at": feedback.replied_at
     }
 @router.get("/stats")
-def feedback_stats(db: Session = Depends(get_db)):
+def feedback_stats(db: Session = Depends(get_db), _admin=Depends(require_admin)):
     total = db.query(Feedback).count()
     all_feedbacks = db.query(Feedback).all()
     avg_rating = round(sum(f.rating for f in all_feedbacks) / total, 2) if total else 0

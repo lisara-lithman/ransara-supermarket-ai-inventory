@@ -18,3 +18,5 @@ requests
 numpy
 scipy
 joblib
+slowapi
+openai>=1.40.0

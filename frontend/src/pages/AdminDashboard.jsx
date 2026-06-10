@@ -1,9 +1,12 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
+import api from '../api';
 import {
   Loader2, CheckCircle, Clock, Truck, AlertCircle, AlertTriangle, RefreshCw,
   Package, XCircle, ShoppingBag,
 } from 'lucide-react';
+
+const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:8000';
 
 const STATUS_STYLES = {
   Delivered:          { bg: '#eefcf2', color: '#00a247', icon: CheckCircle },
@@ -31,9 +34,8 @@ function AdminDashboard() {
 
   const fetchDash = () => {
     setLoading(true);
-    const token = localStorage.getItem('token');
-    fetch('http://localhost:8000/orders/dashboard-stats', { headers: { Authorization: `Bearer ${token}` } })
-      .then(r => r.ok ? r.json() : null)
+    api.get('/orders/dashboard-stats')
+      .then(r => r.data)
       .then(d => setDashData(d))
       .catch(() => setDashData(null))
       .finally(() => setLoading(false));

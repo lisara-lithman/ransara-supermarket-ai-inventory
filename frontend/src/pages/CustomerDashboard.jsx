@@ -1,7 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { ShoppingBag, DollarSign, Package, ChevronRight, MessageSquare, ShoppingCart, LayoutDashboard, CheckCircle, Clock, Truck, AlertCircle, Edit2, X } from 'lucide-react';
+import { CheckCircle, Clock, Truck, AlertCircle, Package, User, Edit2, MapPin, Save, X, DollarSign, ShoppingBag, ShoppingCart, MessageSquare, ChevronRight } from 'lucide-react';
 import { useToast } from '../context/ToastContext';
+import api from '../api';
 
 const STATUS_STYLES = {
   Delivered:  { bg: '#eefcf2', color: '#00a247', icon: CheckCircle },
@@ -19,18 +20,23 @@ function CustomerDashboard() {
 
   const [isEditingProfile, setIsEditingProfile] = useState(false);
   const [editProfileForm, setEditProfileForm] = useState({ first_name: '', last_name: '', phone_number: '' });
+  const [phoneError, setPhoneError] = useState('');
 
   const [isEditingAddress, setIsEditingAddress] = useState(false);
   const [editAddressForm, setEditAddressForm] = useState({ house_no_lane: '', street_name: '', city: '', postal_code: '' });
 
+  // Saved Addresses
+  const [savedAddresses, setSavedAddresses] = useState([]);
+  const [showAddAddressForm, setShowAddAddressForm] = useState(false);
+  const [newAddress, setNewAddress] = useState({ house_no_lane: '', street_name: '', city: '', postal_code: '', is_default: false });
+
   const fetchDashboardData = () => {
     const token = localStorage.getItem('token');
     if (!token) { navigate('/login'); return; }
-    const headers = { Authorization: `Bearer ${token}` };
 
     Promise.all([
-      fetch('http://localhost:8000/orders/my-stats', { headers }).then(r => r.ok ? r.json() : null),
-      fetch('http://localhost:8000/users/me', { headers }).then(r => r.ok ? r.json() : null),
+      api.get('/orders/my-stats').then(r => r.data),
+      api.get('/users/me').then(r => r.data),
     ]).then(([statsData, profileData]) => {
       setStats(statsData);
       setProfile(profileData);
@@ -50,47 +56,94 @@ function CustomerDashboard() {
     }).finally(() => setLoading(false));
   };
 
+  const fetchSavedAddresses = async () => {
+    try {
+      const res = await api.get('/users/addresses');
+      setSavedAddresses(res.data || []);
+    } catch {
+      setSavedAddresses([]);
+    }
+  };
+
   useEffect(() => {
     fetchDashboardData();
+    fetchSavedAddresses();
   }, [navigate]);
+
+  const handleAddAddress = async (e) => {
+    e.preventDefault();
+    if (!newAddress.city.trim()) { addToast('City is required', 'error'); return; }
+    try {
+      await api.post('/users/addresses', newAddress);
+      addToast('Address saved!', 'success');
+      setNewAddress({ house_no_lane: '', street_name: '', city: '', postal_code: '', is_default: false });
+      setShowAddAddressForm(false);
+      fetchSavedAddresses();
+    } catch {
+      addToast('Failed to save address', 'error');
+    }
+  };
+
+  const handleDeleteAddress = async (id) => {
+    try {
+      await api.delete(`/users/addresses/${id}`);
+      addToast('Address removed', 'success');
+      fetchSavedAddresses();
+    } catch {
+      addToast('Failed to remove address', 'error');
+    }
+  };
+
+  const handleSetDefault = async (id) => {
+    try {
+      await api.put(`/users/addresses/${id}/default`);
+      fetchSavedAddresses();
+    } catch {
+      addToast('Failed to update default', 'error');
+    }
+  };
+
+  const validatePhone = (value) => {
+    if (!value || !value.trim()) return 'Phone number is required';
+    // Local: exactly 10 digits starting with 07
+    // International: + followed by 7–15 digits
+    const localRegex = /^07\d{8}$/;
+    const intlRegex = /^\+\d{7,15}$/;
+    if (!localRegex.test(value.trim()) && !intlRegex.test(value.trim())) {
+      return 'Enter a valid number: 10-digit local (07XXXXXXXX) or international (+94XXXXXXXXX)';
+    }
+    return '';
+  };
+
+  const handlePhoneChange = (value) => {
+    setEditProfileForm(f => ({ ...f, phone_number: value }));
+    setPhoneError(validatePhone(value));
+  };
 
   const handleProfileSave = async (e) => {
     e.preventDefault();
-    const token = localStorage.getItem('token');
+    const err = validatePhone(editProfileForm.phone_number);
+    if (err) { setPhoneError(err); return; }
     try {
-      const res = await fetch('http://localhost:8000/users/me', {
-        method: 'PUT',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`
-        },
-        body: JSON.stringify(editProfileForm)
-      });
-      if (res.ok) {
+      const res = await api.put('/users/me', editProfileForm);
+      if (res.status < 300) {
         setIsEditingProfile(false);
+        setPhoneError('');
         fetchDashboardData();
         addToast('Profile updated successfully!', 'success');
       } else {
         addToast('Failed to update profile. Please try again.', 'error');
       }
-    } catch {
-      addToast('Error connecting to server.', 'error');
+    } catch (err) {
+      addToast(err.response?.data?.detail || 'Error connecting to server.', 'error');
     }
   };
 
   const handleAddressSave = async (e) => {
     e.preventDefault();
-    const token = localStorage.getItem('token');
     try {
-      const res = await fetch('http://localhost:8000/users/me/address', {
-        method: 'PUT',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`
-        },
-        body: JSON.stringify(editAddressForm)
-      });
-      if (res.ok) {
+      const res = await api.put('/users/me/address', editAddressForm);
+      if (res.status < 300) {
         setIsEditingAddress(false);
         fetchDashboardData();
         addToast('Delivery address updated!', 'success');
@@ -252,7 +305,26 @@ function CustomerDashboard() {
               </div>
               <div>
                 <label style={{ display: 'block', fontSize: '13px', fontWeight: '500', marginBottom: '6px' }}>Phone Number</label>
-                <input required type="text" value={editProfileForm.phone_number} onChange={e => setEditProfileForm({...editProfileForm, phone_number: e.target.value})} style={{ width: '100%', padding: '10px 14px', border: '1px solid var(--border-light)', borderRadius: '8px', fontSize: '15px' }} />
+                <input
+                  required
+                  type="tel"
+                  value={editProfileForm.phone_number}
+                  onChange={e => handlePhoneChange(e.target.value)}
+                  placeholder="07XXXXXXXX or +94XXXXXXXXX"
+                  style={{
+                    width: '100%', padding: '10px 14px',
+                    border: `1px solid ${phoneError ? '#fca5a5' : 'var(--border-light)'}`,
+                    borderRadius: '8px', fontSize: '15px',
+                    backgroundColor: phoneError ? '#fff5f5' : 'white',
+                    outline: 'none', boxSizing: 'border-box'
+                  }}
+                />
+                {phoneError && (
+                  <p style={{ margin: '5px 0 0', fontSize: '12px', color: '#dc2626' }}>{phoneError}</p>
+                )}
+                <p style={{ margin: '4px 0 0', fontSize: '11px', color: 'var(--text-light)' }}>
+                  Local: 07XXXXXXXX &nbsp;|&nbsp; International: +94XXXXXXXXX
+                </p>
               </div>
               <button type="submit" className="btn-primary" style={{ marginTop: '10px' }}>Save Changes</button>
             </form>
@@ -291,6 +363,77 @@ function CustomerDashboard() {
           </div>
         </div>
       )}
+      {/* Saved Addresses Section */}
+      <div className="card" style={{ padding: '28px', marginBottom: '24px' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '20px' }}>
+          <h2 style={{ fontSize: '18px', fontWeight: '700', color: 'var(--text-main)', margin: 0, display: 'flex', alignItems: 'center', gap: '8px' }}>
+            <MapPin size={20} color="var(--color-primary)" /> Saved Addresses
+          </h2>
+          <button
+            onClick={() => setShowAddAddressForm(!showAddAddressForm)}
+            className="btn btn-primary"
+            style={{ padding: '8px 16px', fontSize: '13px', display: 'flex', alignItems: 'center', gap: '6px' }}
+          >
+            {showAddAddressForm ? <><X size={14} /> Cancel</> : '+ Add Address'}
+          </button>
+        </div>
+
+        {showAddAddressForm && (
+          <form onSubmit={handleAddAddress} style={{ backgroundColor: '#f9fafb', borderRadius: '12px', padding: '20px', marginBottom: '20px', border: '1px solid var(--border-light)' }}>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px', marginBottom: '12px' }}>
+              <div>
+                <label style={{ fontSize: '12px', fontWeight: '600', color: 'var(--text-muted)', display: 'block', marginBottom: '4px' }}>House No. / Lane</label>
+                <input type="text" value={newAddress.house_no_lane} onChange={e => setNewAddress({...newAddress, house_no_lane: e.target.value})} placeholder="No. 12, Lane 3" style={{ width: '100%', padding: '9px 12px', border: '1px solid var(--border-light)', borderRadius: '8px', fontSize: '14px', boxSizing: 'border-box' }} />
+              </div>
+              <div>
+                <label style={{ fontSize: '12px', fontWeight: '600', color: 'var(--text-muted)', display: 'block', marginBottom: '4px' }}>Street Name</label>
+                <input type="text" value={newAddress.street_name} onChange={e => setNewAddress({...newAddress, street_name: e.target.value})} placeholder="Galle Road" style={{ width: '100%', padding: '9px 12px', border: '1px solid var(--border-light)', borderRadius: '8px', fontSize: '14px', boxSizing: 'border-box' }} />
+              </div>
+              <div>
+                <label style={{ fontSize: '12px', fontWeight: '600', color: 'var(--text-muted)', display: 'block', marginBottom: '4px' }}>City *</label>
+                <input required type="text" value={newAddress.city} onChange={e => setNewAddress({...newAddress, city: e.target.value})} placeholder="Colombo" style={{ width: '100%', padding: '9px 12px', border: '1px solid var(--border-light)', borderRadius: '8px', fontSize: '14px', boxSizing: 'border-box' }} />
+              </div>
+              <div>
+                <label style={{ fontSize: '12px', fontWeight: '600', color: 'var(--text-muted)', display: 'block', marginBottom: '4px' }}>Postal Code</label>
+                <input type="text" value={newAddress.postal_code} onChange={e => setNewAddress({...newAddress, postal_code: e.target.value})} placeholder="00300" style={{ width: '100%', padding: '9px 12px', border: '1px solid var(--border-light)', borderRadius: '8px', fontSize: '14px', boxSizing: 'border-box' }} />
+              </div>
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '16px' }}>
+              <input type="checkbox" id="is_default_new" checked={newAddress.is_default} onChange={e => setNewAddress({...newAddress, is_default: e.target.checked})} />
+              <label htmlFor="is_default_new" style={{ fontSize: '13px', color: 'var(--text-muted)', cursor: 'pointer' }}>Set as default address</label>
+            </div>
+            <button type="submit" className="btn btn-primary" style={{ padding: '9px 20px', fontSize: '14px' }}>Save Address</button>
+          </form>
+        )}
+
+        {savedAddresses.length === 0 && !showAddAddressForm ? (
+          <p style={{ color: 'var(--text-light)', fontSize: '14px', textAlign: 'center', padding: '20px 0' }}>No saved addresses yet. Click "+ Add Address" to save one.</p>
+        ) : (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+            {savedAddresses.map(addr => (
+              <div key={addr.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '14px 18px', backgroundColor: addr.is_default ? '#eefcf2' : '#f9fafb', borderRadius: '10px', border: `1px solid ${addr.is_default ? '#bbf7d0' : 'var(--border-light)'}` }}>
+                <div style={{ display: 'flex', alignItems: 'flex-start', gap: '10px' }}>
+                  <MapPin size={16} color={addr.is_default ? 'var(--color-primary)' : 'var(--text-muted)'} style={{ marginTop: '2px', flexShrink: 0 }} />
+                  <div>
+                    <p style={{ margin: 0, fontSize: '14px', fontWeight: '600', color: 'var(--text-main)' }}>{addr.label || addr.city}</p>
+                    {addr.postal_code && <p style={{ margin: '2px 0 0', fontSize: '12px', color: 'var(--text-muted)' }}>{addr.postal_code}</p>}
+                    {addr.is_default && <span style={{ fontSize: '11px', fontWeight: '700', color: 'var(--color-primary)', backgroundColor: '#dcfce7', padding: '1px 8px', borderRadius: '20px' }}>Default</span>}
+                  </div>
+                </div>
+                <div style={{ display: 'flex', gap: '8px' }}>
+                  {!addr.is_default && (
+                    <button onClick={() => handleSetDefault(addr.id)} style={{ background: 'none', border: '1px solid var(--border-light)', borderRadius: '6px', padding: '5px 10px', fontSize: '12px', cursor: 'pointer', color: 'var(--text-muted)' }}>Set Default</button>
+                  )}
+                  <button onClick={() => handleDeleteAddress(addr.id)} style={{ background: 'none', border: '1px solid #fecaca', borderRadius: '6px', padding: '5px 10px', fontSize: '12px', cursor: 'pointer', color: '#dc2626' }}>
+                    <X size={12} />
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
     </div>
   );
 }

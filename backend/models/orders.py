@@ -47,6 +47,7 @@ class Order(Base):
     payment_slip_url = Column(String, nullable=True)         # stores saved file path
     payment_slip_status = Column(String, nullable=True)      # pending_review | approved | rejected
     payhere_token = Column(String, nullable=True)            # HMAC-SHA256 token for our own webhook verification
+    otp_attempts = Column(Integer, default=0)                # SEC-2: brute-force OTP lockout counter
     
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
     
@@ -75,6 +76,7 @@ class OrderDelivery(Base):
     
     driver_name = Column(String) 
     customer_name = Column(String, nullable=False)
+    customer_phone = Column(String, nullable=True)
     delivery_address = Column(String, nullable=False)
     delivery_lat = Column(Float, nullable=True)
     delivery_lng = Column(Float, nullable=True)
@@ -94,3 +96,15 @@ class OrderItem(Base):
     price_at_purchase = Column(Float, nullable=False)
 
     order = relationship("Order", back_populates="items")
+
+
+class AdminMessage(Base):
+    """Customer messages sent to admin when the chat rate limit is exceeded."""
+    __tablename__ = "admin_messages"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.user_id"), nullable=False)
+    subject = Column(String(255), nullable=False)
+    message = Column(String(2000), nullable=False)
+    is_read = Column(Boolean, default=False)
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))

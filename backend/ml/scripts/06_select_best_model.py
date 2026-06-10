@@ -100,7 +100,7 @@ def main():
     shutil.copy2(src, dst)
     print(f"[06] Copied {src.name} → {dst}")
 
-    # Save metadata
+    # Save metadata (full composite ranking used by forecaster.py)
     meta = {
         "best_model":       best["model"],
         "composite_score":  round(float(best["composite_score"]), 4),
@@ -111,11 +111,28 @@ def main():
             "WAPE%": best.get("WAPE%"),
             "R2":    best.get("R2"),
         },
-        "ranking": df[["model", "composite_score", "RMSE", "MAPE%", "R2"]].to_dict(orient="records"),
+        "ranking": df[["model", "composite_score", "MAE", "RMSE", "MAPE%", "R2"]].to_dict(orient="records"),
     }
     with open(META_PATH, "w") as f:
         json.dump(meta, f, indent=2, default=str)
     print(f"[06] Model metadata saved → {META_PATH}")
+
+    # Also write a compact accuracy.json consumed directly by the frontend
+    # VisualAnalytics component (format: [{ name, mae, rmse, mape, r2, winner }])
+    accuracy_path = MODEL_DIR / "accuracy.json"
+    accuracy_rows = []
+    for _, row in df.iterrows():
+        accuracy_rows.append({
+            "name":   row["model"],
+            "mae":    round(float(row.get("MAE")   or 0), 3),
+            "rmse":   round(float(row.get("RMSE")  or 0), 3),
+            "mape":   round(float(row.get("MAPE%") or 0), 1),
+            "r2":     round(float(row.get("R2")    or 0), 3),
+            "winner": row["model"] == best["model"],
+        })
+    with open(accuracy_path, "w") as f:
+        json.dump(accuracy_rows, f, indent=2, default=str)
+    print(f"[06] Accuracy summary saved → {accuracy_path}")
     print("[06] ✓ Done")
 
 

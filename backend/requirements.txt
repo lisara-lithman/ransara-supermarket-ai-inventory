@@ -7,15 +7,15 @@ python-dotenv
 # Replace the old package with this new one:
 google-genai
 passlib[bcrypt]
-bcrypt==4.0.1
+bcrypt>=4.0.1,<5
 scikit-learn
 PyJWT
 python-multipart
 email-validator
 pandas
-python-jose[cryptography]
 google-auth
 requests
+slowapi
 # ML / Forecasting
 numpy
 matplotlib
@@ -26,3 +26,4 @@ prophet
 statsmodels
 joblib
 scipy
+openai>=1.40.0

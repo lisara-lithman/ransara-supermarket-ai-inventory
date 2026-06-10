@@ -1,5 +1,5 @@
 from fastapi import APIRouter, Depends, HTTPException, Form, UploadFile, File, Query
-import random
+import secrets
 import os
 import shutil
 from typing import List, Optional
@@ -30,18 +30,28 @@ router = APIRouter(prefix="/orders", tags=["orders"])
 # ── Notifications ───────────────────────────────────────────────────────────────
 @router.get("/notifications/unread-count")
 def get_unread_notifications(db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
-    # Filter out abandoned card checkouts
-    valid_filter = or_(Order.current_status != "Pending", Order.payment_method != "Card")
-    
+    # Filter out Draft (abandoned card checkouts)
+    valid_filter = Order.current_status != "Draft"
+
     if current_user.role == "admin":
         count = db.query(Order).filter(Order.current_status == "Pending", valid_filter).count()
     else:
-        count = db.query(Order).filter(Order.user_id == current_user.user_id, Order.current_status != "Delivered").count()
+        # Use notifications_read_at to determine unread count
+        read_at = current_user.notifications_read_at
+        q = db.query(Order).filter(
+            Order.user_id == current_user.user_id,
+            Order.current_status != "Delivered",
+            valid_filter
+        )
+        if read_at:
+            # Count orders created AFTER the last mark-read timestamp
+            q = q.filter(Order.created_at > read_at)
+        count = q.count()
     return {"count": count}
 
 @router.get("/notifications")
 def get_notifications(db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
-    valid_filter = or_(Order.current_status != "Pending", Order.payment_method != "Card")
+    valid_filter = Order.current_status != "Draft"
     
     if current_user.role == "admin":
         orders = db.query(Order).filter(Order.current_status == "Pending", valid_filter).order_by(Order.created_at.desc()).limit(20).all()
@@ -56,21 +66,31 @@ def get_notifications(db: Session = Depends(get_db), current_user: User = Depend
             })
         return notifications
     else:
-        orders = db.query(Order).filter(Order.user_id == current_user.user_id).order_by(Order.created_at.desc()).limit(15).all()
+        orders = db.query(Order).filter(Order.user_id == current_user.user_id, valid_filter).order_by(Order.created_at.desc()).limit(15).all()
+        read_at = current_user.notifications_read_at
         notifications = []
         for o in orders:
+            is_read = bool(read_at and o.created_at and o.created_at.replace(tzinfo=None) <= read_at.replace(tzinfo=None))
             notifications.append({
                 "id": f"cust-{o.id}",
                 "order_id": o.id,
                 "status": o.current_status,
                 "changed_at": o.created_at.isoformat() if o.created_at else None,
-                "destination_url": "/orders"
+                "destination_url": "/orders",
+                "is_read": is_read,
             })
         return notifications
 
+@router.post("/notifications/mark-read")
+def mark_notifications_read(db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    from datetime import datetime, timezone
+    current_user.notifications_read_at = datetime.now(timezone.utc)
+    db.commit()
+    return {"message": "Notifications marked as read"}
+
 # ── Delivery Config (admin) ───────────────────────────────────────────────────
 @router.get("/delivery-config")
-def get_delivery_config(db: Session = Depends(get_db)):
+def get_delivery_config(db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     config = db.query(DeliveryConfig).first()
     if not config:
         config = DeliveryConfig(active_method="fixed", fixed_fee=400.0, base_weight_kg=1.0, base_weight_fee=400.0, extra_weight_fee_per_kg=200.0, base_distance_km=1.0, base_distance_fee=200.0, extra_distance_fee_per_km=150.0)
@@ -182,7 +202,11 @@ def get_orders(
 # ── My Orders (customer) ──────────────────────────────────────────────────────
 @router.get("/my")
 def get_my_orders(db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
-    orders = db.query(Order).filter(Order.user_id == current_user.user_id).order_by(Order.created_at.desc()).all()
+    # Exclude Draft orders (abandoned card checkouts the user never completed)
+    orders = db.query(Order).filter(
+        Order.user_id == current_user.user_id,
+        Order.current_status != "Draft"
+    ).order_by(Order.created_at.desc()).all()
     result = []
     for order in orders:
         items = []
@@ -204,7 +228,7 @@ def get_my_orders(db: Session = Depends(get_db), current_user: User = Depends(ge
             "items": items,
             "created_at": order.created_at.isoformat() if order.created_at else None,
             "payment_method": order.payment_method,
-            "otp_code": order.otp_code,
+            "otp_code": order.otp_code if order.current_status == "Out for Delivery" else None,
             "driver_id": order.driver_id,
         })
     return result
@@ -212,10 +236,15 @@ def get_my_orders(db: Session = Depends(get_db), current_user: User = Depends(ge
 # ── Customer Dashboard Stats ──────────────────────────────────────────────────
 @router.get("/my-stats")
 def my_stats(db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
-    orders = db.query(Order).filter(Order.user_id == current_user.user_id).all()
-    total_orders = len(orders)
-    total_spent = sum(o.total_amount for o in orders)
-    # Recent 5 orders
+    COUNTED_STATUSES = ("Processing", "Completed", "Delivered")
+    all_orders = db.query(Order).filter(Order.user_id == current_user.user_id).all()
+    total_orders = len(all_orders)
+    # Only sum revenue from orders that were actually paid for (not abandoned/cancelled)
+    total_spent = sum(
+        o.total_amount for o in all_orders
+        if o.current_status in COUNTED_STATUSES
+    )
+    # Recent 5 orders (all statuses — for display)
     recent = db.query(Order).filter(Order.user_id == current_user.user_id)\
         .order_by(Order.created_at.desc()).limit(5).all()
     recent_list = [{"id": o.id, "status": o.current_status, "total": o.total_amount,
@@ -451,7 +480,9 @@ def _compute_shipping_fee(db: Session, delivery_type: str, distance_km: float, t
     if config.active_method == "fixed":
         return config.fixed_fee
     elif config.active_method == "weight":
-        return config.base_weight_fee
+        # BUG-5 fix: scale beyond base weight threshold
+        extra = max(0.0, total_weight_kg - config.base_weight_kg) * config.extra_weight_fee_per_kg
+        return config.base_weight_fee + extra
     elif config.active_method == "distance":
         base = config.base_distance_fee
         extra = max(0.0, distance_km - config.base_distance_km) * config.extra_distance_fee_per_km
@@ -487,18 +518,30 @@ def calculate_fee(request: FeeRequest, db: Session = Depends(get_db), current_us
 # ── Checkout ──────────────────────────────────────────────────────────────────
 @router.post("/checkout")
 async def checkout(
-    customer_name: str = Form(...),
+    customer_name: str = Form(""),
+    customer_phone: str = Form(""),
     delivery_type: str = Form("Home Delivery"),
     delivery_address: str = Form(""),
-    delivery_lat: float = Form(None),
-    delivery_lng: float = Form(None),
-    distance_km: float = Form(0),
+    delivery_lat: Optional[float] = Form(None),
+    delivery_lng: Optional[float] = Form(None),
+    distance_km: Optional[float] = Form(0.0),
     payment_method: str = Form("Card"),
     payment_slip: Optional[UploadFile] = File(None),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
     from models.cart import Cart, CartItem
+    from sqlalchemy.exc import IntegrityError
+    
+    # Update user phone number if not set or provided
+    if customer_phone and customer_phone.strip():
+        current_user.phone_number = customer_phone.strip()
+        try:
+            db.flush()
+        except IntegrityError:
+            db.rollback()
+            # Ignore if phone number is already registered to someone else
+
     cart = db.query(Cart).filter(Cart.user_id == current_user.user_id).first()
     if not cart:
         raise HTTPException(status_code=400, detail="Cart is empty")
@@ -509,8 +552,12 @@ async def checkout(
     if delivery_type == "Home Delivery":
         if not customer_name or not customer_name.strip():
             raise HTTPException(status_code=400, detail="Customer name is required")
+        if len(customer_name) > 120:
+            raise HTTPException(status_code=400, detail="Customer name must be 120 characters or fewer")
         if not delivery_address or not delivery_address.strip():
             raise HTTPException(status_code=400, detail="Delivery address is required")
+        if len(delivery_address) > 500:
+            raise HTTPException(status_code=400, detail="Delivery address must be 500 characters or fewer")
         # Map location is highly recommended but shouldn't block checkout if the map script is blocked by an ad-blocker
         if delivery_lat is None: delivery_lat = 0.0
         if delivery_lng is None: delivery_lng = 0.0
@@ -540,14 +587,18 @@ async def checkout(
     # Handle payment slip upload — validate type and sanitize filename
     slip_path = None
     if payment_slip and payment_slip.filename:
-        ALLOWED_MIME_TYPES = {"image/jpeg", "image/png", "application/pdf"}
+        ALLOWED_MIME_TYPES = {
+            "image/jpeg": ".jpg",
+            "image/png": ".png",
+            "application/pdf": ".pdf"
+        }
         MAX_SLIP_SIZE_BYTES = 10 * 1024 * 1024  # 10 MB
         if payment_slip.content_type not in ALLOWED_MIME_TYPES:
             raise HTTPException(status_code=400, detail="Payment slip must be a JPEG, PNG, or PDF")
+        ext = ALLOWED_MIME_TYPES[payment_slip.content_type]
         slips_dir = "/app/payment_slips"
         os.makedirs(slips_dir, exist_ok=True)
-        safe_filename = os.path.basename(payment_slip.filename).replace(" ", "_")
-        safe_name = f"{current_user.user_id}_{int(datetime.now().timestamp())}_{safe_filename}"
+        safe_name = f"{current_user.user_id}_{int(datetime.now().timestamp())}{ext}"
         slip_path = os.path.join(slips_dir, safe_name)
         
         file_size = 0
@@ -566,11 +617,11 @@ async def checkout(
         delivery_fee=shipping,
         total_amount=total,
         delivery_type=delivery_type,
-        current_status="Pending",
+        current_status="Draft" if payment_method == "Card" else "Pending",
         payment_method=payment_method,
         payment_slip_url=slip_path,
         payment_slip_status="pending_review" if slip_path else None,
-        otp_code=str(random.randint(100000, 999999))
+        otp_code=str(secrets.randbelow(900000) + 100000)  # SECURITY: cryptographically random 6-digit OTP
     )
     db.add(order)
     db.flush()
@@ -578,6 +629,7 @@ async def checkout(
     delivery = OrderDelivery(
         order_id=order.id,
         customer_name=customer_name,
+        customer_phone=customer_phone.strip() if customer_phone else None,
         delivery_address=delivery_address or "Store Pickup",
         delivery_lat=delivery_lat,
         delivery_lng=delivery_lng
@@ -600,14 +652,17 @@ async def checkout(
                 price_at_purchase=float(batch.retail_price),
             )
             db.add(oi)
-            # Deduct stock immediately ONLY for Cash on Delivery (payment is guaranteed at door).
-            # Card (PayHere) and Payment Slip orders defer deduction to payment confirmation
-            # to prevent phantom stock loss from abandoned checkouts.
-            if payment_method == "Cash on Delivery":
-                batch.current_quantity = max(0, batch.current_quantity - ci.quantity)
+            # Deduct stock immediately for non-Card payment methods.
+            # For Card (PayHere) payments, stock is deducted in the payment webhook
+            # (real /payment/notify or local /payment/mock-webhook) upon payment confirmation.
+            # This prevents double-deduction and ensures inventory only decreases on confirmed payment.
+            if payment_method != "Card":
+                batch.current_quantity = max(0.0, float(batch.current_quantity) - float(ci.quantity))
 
-    # Clear cart
-    db.query(CartItem).filter(CartItem.cart_id == cart.id).delete()
+    # Clear cart immediately ONLY for non-Card payments.
+    # Card (PayHere) checkouts keep the cart until the webhook confirms success.
+    if payment_method != "Card":
+        db.query(CartItem).filter(CartItem.cart_id == cart.id).delete()
     db.commit()
     return {"message": "Order placed successfully", "order_id": order.id}
 
@@ -625,12 +680,14 @@ def get_available_drivers(db: Session = Depends(get_db), _admin=Depends(require_
     return [{"id": d.user_id, "name": f"{d.first_name} {d.last_name}".strip()} for d in drivers]
 
 @router.put("/{order_id}/assign-driver")
-def assign_driver(order_id: int, body: DriverAssign, db: Session = Depends(get_db)):
+def assign_driver(order_id: int, body: DriverAssign, db: Session = Depends(get_db), _admin=Depends(require_admin)):
     if assign_driver_to_order(order_id, body.driver_id, db):
         return {"message": "Driver assigned"}
     raise HTTPException(status_code=400, detail="Assignment failed (Driver or Order not found)")
 
 def assign_driver_to_order(order_id: int, driver_user_id: int, db: Session):
+    import asyncio
+    from websocket_manager import manager as ws_manager
     from models.orders import Order, OrderDelivery
     from models.user import User, Driver
     order = db.query(Order).filter(Order.id == order_id).first()
@@ -644,6 +701,12 @@ def assign_driver_to_order(order_id: int, driver_user_id: int, db: Session):
         delivery.driver_name = f"{driver_user.first_name} {driver_user.last_name}".strip()
     driver_profile.is_available = False
     db.commit()
+    # Notify the driver via WebSocket
+    try:
+        loop = asyncio.get_event_loop()
+        loop.create_task(ws_manager.broadcast_order_event(order_id, driver_user_id, "Assigned"))
+    except RuntimeError:
+        pass
     return True
 
 def auto_assign_if_enabled(order_id: int, db: Session):
@@ -657,11 +720,22 @@ def auto_assign_if_enabled(order_id: int, db: Session):
 
 @router.put("/{order_id}/status")
 def update_order_status(order_id: int, body: StatusUpdate, db: Session = Depends(get_db), _admin=Depends(require_admin)):
+    import asyncio
+    from websocket_manager import manager as ws_manager
     status = body.status
     from models.orders import OrderStatusHistory
+    from models.inventory import StockBatch
     order = db.query(Order).filter(Order.id == order_id).first()
     if not order:
         raise HTTPException(status_code=404, detail="Order not found")
+    
+    # Restore stock if the order is cancelled
+    if status == "Cancelled" and order.current_status != "Cancelled":
+        for oi in order.items:
+            batch = db.query(StockBatch).filter(StockBatch.id == oi.batch_id).first()
+            if batch:
+                batch.current_quantity += float(oi.quantity)
+                
     order.current_status = status
     url = "/orders" if order.user_id else "/admin/orders"
     history = OrderStatusHistory(order_id=order_id, status=status, destination_url=url)
@@ -669,6 +743,12 @@ def update_order_status(order_id: int, body: StatusUpdate, db: Session = Depends
     if status == "Processing":
         auto_assign_if_enabled(order_id, db)
     db.commit()
+    # Push real-time notification to admin panel + specific customer
+    try:
+        loop = asyncio.get_event_loop()
+        loop.create_task(ws_manager.broadcast_order_event(order_id, order.user_id, status))
+    except RuntimeError:
+        pass  # No running loop (e.g. sync test context) — skip WS push
     return {"message": "Status updated"}
 
 # ── Payment Slip Review (admin) ───────────────────────────────────────────────
@@ -686,11 +766,6 @@ def review_payment_slip(order_id: int, body: SlipReview, db: Session = Depends(g
         order.payment_slip_status = "approved"
         if order.current_status == "Pending":
             order.current_status = "Processing"
-            # Deduct stock now that payment slip is confirmed
-            for oi in order.items:
-                batch = db.query(StockBatch).filter(StockBatch.id == oi.batch_id).first()
-                if batch:
-                    batch.current_quantity = max(0.0, float(batch.current_quantity) - float(oi.quantity))
             auto_assign_if_enabled(order_id, db)
     elif body.action == "reject":
         order.payment_slip_status = "rejected"
@@ -708,11 +783,14 @@ def get_driver_deliveries(db: Session = Depends(get_db), current_user: User = De
     orders = db.query(Order).filter(Order.driver_id == current_user.user_id).order_by(Order.created_at.desc()).all()
     res = []
     for o in orders:
+        # Fetch the customer user to get their phone number
+        customer_user = db.query(User).filter(User.user_id == o.user_id).first()
         res.append({
             "id": o.id,
             "status": o.current_status,
             "total_amount": o.total_amount,
             "customer_name": o.delivery_info.customer_name if o.delivery_info else "Unknown",
+            "customer_phone": o.delivery_info.customer_phone if o.delivery_info and o.delivery_info.customer_phone else (customer_user.phone_number if customer_user else None),
             "delivery_address": o.delivery_info.delivery_address if o.delivery_info else "",
             "delivery_lat": o.delivery_info.delivery_lat if o.delivery_info else None,
             "delivery_lng": o.delivery_info.delivery_lng if o.delivery_info else None,
@@ -736,12 +814,28 @@ def verify_delivery_otp(
         raise HTTPException(status_code=404, detail="Order not found")
     if order.driver_id != current_user.user_id:
         raise HTTPException(status_code=403, detail="Not assigned to you")
+
+    # SEC-2: Brute-force protection — lock after 5 failed attempts
+    attempts = order.otp_attempts or 0
+    if attempts >= 5:
+        raise HTTPException(
+            status_code=429,
+            detail="Too many failed OTP attempts. Contact admin to reset."
+        )
     if order.otp_code != otp_code:
-        raise HTTPException(status_code=400, detail="Invalid OTP code")
+        order.otp_attempts = attempts + 1
+        db.commit()
+        remaining = 5 - order.otp_attempts
+        raise HTTPException(
+            status_code=400,
+            detail=f"Invalid OTP code. {remaining} attempt(s) remaining."
+        )
+    # Reset attempts on success
+    order.otp_attempts = 0
         
-    order.current_status = "Delivered"
+    order.current_status = "Completed"
     from models.orders import OrderStatusHistory
-    db.add(OrderStatusHistory(order_id=order.id, status="Delivered", destination_url="/orders"))
+    db.add(OrderStatusHistory(order_id=order.id, status="Completed", destination_url="/orders"))
     
     from models.user import Driver
     driver_profile = db.query(Driver).filter(Driver.user_id == current_user.user_id).first()
@@ -750,6 +844,14 @@ def verify_delivery_otp(
         driver_profile.is_available = True
         
     db.commit()
+    # Broadcast delivery confirmation
+    import asyncio
+    from websocket_manager import manager as ws_manager
+    try:
+        loop = asyncio.get_event_loop()
+        loop.create_task(ws_manager.broadcast_order_event(order.id, order.user_id, "Completed"))
+    except RuntimeError:
+        pass
     return {"message": "Delivery verified successfully"}
 
 @router.put("/driver/{order_id}/start-delivery")
@@ -766,4 +868,12 @@ def start_delivery(order_id: int, db: Session = Depends(get_db), current_user: U
     from models.orders import OrderStatusHistory
     db.add(OrderStatusHistory(order_id=order.id, status="Out for Delivery", destination_url="/orders"))
     db.commit()
+    # Broadcast start-delivery event
+    import asyncio
+    from websocket_manager import manager as ws_manager
+    try:
+        loop = asyncio.get_event_loop()
+        loop.create_task(ws_manager.broadcast_order_event(order.id, order.user_id, "Out for Delivery"))
+    except RuntimeError:
+        pass
     return {"message": "Delivery started"}

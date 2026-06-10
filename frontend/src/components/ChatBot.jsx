@@ -1,4 +1,6 @@
-import { useState, useEffect, useRef } from "react";
+import React, { useState, useEffect, useRef } from 'react';
+
+const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:8000';
 
 function ChatBot() {
   const [messages, setMessages] = useState([]);
@@ -39,7 +41,7 @@ function ChatBot() {
     if (!token) return;
 
     try {
-      const res = await fetch('http://localhost:8000/chat/history', {
+      const res = await fetch(API_URL + '/chat/history', {
         headers: { 'Authorization': `Bearer ${token}` }
       });
       if (res.ok) {
@@ -67,7 +69,7 @@ function ChatBot() {
     setIsTyping(true); 
 
     try {
-      const res = await fetch("http://localhost:8000/chat/send", {
+      const res = await fetch(`${API_URL}/chat/send`, {
         method: "POST",
         headers: { 
           'Content-Type': 'application/json',
@@ -89,7 +91,7 @@ function ChatBot() {
   const deleteMessage = async (id) => {
     const token = localStorage.getItem('token');
     try {
-      const res = await fetch(`http://localhost:8000/chat/${id}`, {
+      const res = await fetch(`${API_URL}/chat/${id}`, {
         method: 'DELETE',
         headers: { 'Authorization': `Bearer ${token}` }
       });
@@ -107,7 +109,7 @@ function ChatBot() {
     setIsTyping(true);
     
     try {
-      const res = await fetch(`http://localhost:8000/chat/${id}`, {
+      const res = await fetch(`${API_URL}/chat/${id}`, {
         method: 'PUT',
         headers: { 
           'Content-Type': 'application/json',

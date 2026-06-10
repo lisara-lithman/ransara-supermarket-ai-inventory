@@ -1,13 +1,17 @@
-import React, { useState, useRef, useEffect } from 'react';
-import { Send, X, BotMessageSquare, Package, Truck, HelpCircle, BadgeCheck } from 'lucide-react';
+import React, { useState, useEffect, useRef } from 'react';
+import {
+  Bot, Send, RefreshCw, Trash2, MessageSquare,
+  BadgeCheck, Package, Truck, HelpCircle, BotMessageSquare, X,
+} from 'lucide-react';
+import api from '../api';
 
 const BOT_NAME = 'Ransara Support Bot';
 
 const QUICK_ACTIONS = [
-  { label: 'Track Order', icon: BadgeCheck },
+  { label: 'Track Order',     icon: BadgeCheck },
   { label: 'Product Inquiry', icon: Package },
-  { label: 'Delivery Info', icon: Truck },
-  { label: 'Help & Support', icon: HelpCircle },
+  { label: 'Delivery Info',   icon: Truck },
+  { label: 'Help & Support',  icon: HelpCircle },
 ];
 
 const CHATBOT_STATS_MOCK = [
@@ -33,25 +37,19 @@ function AdminChatbot() {
   }, []);
 
   const fetchStats = async () => {
-    const token = localStorage.getItem('token');
     try {
-      const res = await fetch('http://localhost:8000/chat/admin/stats', {
-        headers: { Authorization: `Bearer ${token}` }
-      });
-      if (res.ok) setStats(await res.json());
+      const res = await api.get('/chat/admin/stats');
+      if (res.status < 300) setStats(res.data);
     } catch {
       console.error("Failed to load stats");
     }
   };
 
   const fetchSessions = async () => {
-    const token = localStorage.getItem('token');
     try {
-      const res = await fetch('http://localhost:8000/chat/admin/sessions', {
-        headers: { Authorization: `Bearer ${token}` }
-      });
-      if (res.ok) {
-        const data = await res.json();
+      const res = await api.get('/chat/admin/sessions');
+      if (res.status < 300) {
+        const data = res.data;
         setSessions(data);
       }
     } catch {
@@ -62,13 +60,10 @@ function AdminChatbot() {
   };
 
   const loadSession = async (sessionId) => {
-    const token = localStorage.getItem('token');
     try {
-      const res = await fetch(`http://localhost:8000/chat/admin/sessions/${sessionId}`, {
-        headers: { Authorization: `Bearer ${token}` }
-      });
-      if (res.ok) {
-        const data = await res.json();
+      const res = await api.get(`/chat/admin/sessions/${sessionId}`);
+      if (res.status < 300) {
+        const data = res.data;
         const formatted = data.map(msg => ({
           from: msg.role === 'assistant' ? 'bot' : 'user',
           text: msg.content,

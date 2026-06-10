@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
-import { User, Shield, Users, UserCheck, Search, ToggleLeft, ToggleRight } from 'lucide-react';
+import { Users, UserCheck, Shield, User, Search, ToggleLeft, ToggleRight } from 'lucide-react';
+import api from '../api';
 
 function AdminUsers() {
   const [users, setUsers] = useState([]);
@@ -8,21 +9,19 @@ function AdminUsers() {
   const [sortField, setSortField] = useState('id');
   const [sortOrder, setSortOrder] = useState('desc');
   const [stats, setStats] = useState({ total: 0, active: 0, admins: 0, customers: 0 });
-  const token = localStorage.getItem('token');
-
   const fetchUsers = async () => {
     try {
       const [usersRes, statsRes] = await Promise.all([
-        fetch('http://localhost:8000/users/', { headers: { Authorization: `Bearer ${token}` } }),
-        fetch('http://localhost:8000/users/stats', { headers: { Authorization: `Bearer ${token}` } }),
+        api.get('/users/'),
+        api.get('/users/stats'),
       ]);
-      if (usersRes.ok) setUsers(await usersRes.json());
-      if (statsRes.ok) setStats(await statsRes.json());
+      setUsers(usersRes.data || []);
+      setStats(statsRes.data || stats);
     } catch (error) { console.error(error); }
   };
 
   const handleToggleStatus = async (userId) => {
-    await fetch(`http://localhost:8000/users/${userId}/status`, { method: 'PUT', headers: { Authorization: `Bearer ${token}` } });
+    await api.put(`/users/${userId}/status`);
     fetchUsers();
   };
 

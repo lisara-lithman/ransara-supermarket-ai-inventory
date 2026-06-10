@@ -1,6 +1,8 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { GoogleMap, useJsApiLoader, DirectionsService, DirectionsRenderer } from '@react-google-maps/api';
-import { MapPin, Navigation, CheckCircle, Package, ShieldCheck, X, AlertCircle, Info } from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
+import { useJsApiLoader, GoogleMap, DirectionsService, DirectionsRenderer } from '@react-google-maps/api';
+import { Navigation, AlertCircle, Info, X, MapPin, Package, ShieldCheck, Phone } from 'lucide-react';
+import api from '../api';
 
 const mapContainerStyle = { width: '100%', height: '400px', borderRadius: '8px' };
 const center = { lat: 6.9271, lng: 79.8612 }; // Default: Colombo
@@ -62,13 +64,9 @@ function DriverDashboard() {
   }, []);
 
   const fetchOrders = () => {
-    const token = localStorage.getItem('token');
-    fetch('http://localhost:8000/orders/driver/deliveries', {
-      headers: { Authorization: `Bearer ${token}` }
-    })
-      .then(res => res.json())
-      .then(data => {
-        if (Array.isArray(data)) setOrders(data);
+    api.get('/orders/driver/deliveries')
+      .then(res => {
+        if (Array.isArray(res.data)) setOrders(res.data);
       })
       .catch(err => console.error(err));
   };
@@ -90,20 +88,12 @@ function DriverDashboard() {
 
   const handleStartDelivery = async (orderId) => {
     try {
-      const token = localStorage.getItem('token');
-      const res = await fetch(`http://localhost:8000/orders/driver/${orderId}/start-delivery`, {
-        method: 'PUT',
-        headers: { Authorization: `Bearer ${token}` }
-      });
-      if (res.ok) {
-        showToast("Delivery started! Drive safely. 🚗", 'success');
-        fetchOrders();
-      } else {
-        showToast("Failed to start delivery.", 'error');
-      }
+      await api.put(`/orders/driver/${orderId}/start-delivery`);
+      showToast("Delivery started! Drive safely. 🚗", 'success');
+      fetchOrders();
     } catch (err) {
       console.error(err);
-      showToast("Network error starting delivery.", 'error');
+      showToast("Failed to start delivery.", 'error');
     }
   };
 
@@ -114,33 +104,23 @@ function DriverDashboard() {
     }
     setVerifying(true);
     try {
-      const token = localStorage.getItem('token');
       const formData = new URLSearchParams();
       formData.append('otp_code', otpInput);
-      
-      const res = await fetch(`http://localhost:8000/orders/driver/${selectedOrder.id}/verify-otp`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/x-www-form-urlencoded',
-          Authorization: `Bearer ${token}`
-        },
-        body: formData.toString()
-      });
-      const data = await res.json();
-      
-      if (res.ok) {
-        showToast("Delivery verified! Order marked as Delivered. ✓", 'success');
-        setShowOtpModal(false);
-        setOtpInput('');
-        setSelectedOrder(null);
-        setDirections(null);
-        fetchOrders(); // Refresh list
-      } else {
-        showToast(data.detail || "Invalid OTP. Please ask the customer to check their dashboard.", 'error');
-      }
+      const res = await api.post(
+        `/orders/driver/${selectedOrder.id}/verify-otp`,
+        formData.toString(),
+        { headers: { 'Content-Type': 'application/x-www-form-urlencoded' } }
+      );
+      showToast("Delivery verified! Order marked as Delivered. ✓", 'success');
+      setShowOtpModal(false);
+      setOtpInput('');
+      setSelectedOrder(null);
+      setDirections(null);
+      fetchOrders();
     } catch (err) {
       console.error(err);
-      showToast("Network error verifying OTP.", 'error');
+      const detail = err.response?.data?.detail || "Invalid OTP. Please ask the customer to check their dashboard.";
+      showToast(detail, 'error');
     } finally {
       setVerifying(false);
     }
@@ -198,7 +178,18 @@ function DriverDashboard() {
                 </div>
 
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '12px', paddingTop: '12px', borderTop: '1px solid var(--border-light)' }}>
-                  <span style={{ fontSize: '13px', fontWeight: '600', color: 'var(--text-main)' }}>{order.customer_name}</span>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
+                    <span style={{ fontSize: '13px', fontWeight: '600', color: 'var(--text-main)' }}>{order.customer_name}</span>
+                    {order.customer_phone && (
+                      <a
+                        href={`tel:${order.customer_phone}`}
+                        onClick={e => e.stopPropagation()}
+                        style={{ fontSize: '12px', color: 'var(--color-primary)', textDecoration: 'none', display: 'flex', alignItems: 'center', gap: '4px' }}
+                      >
+                        <Phone size={12} /> {order.customer_phone}
+                      </a>
+                    )}
+                  </div>
                   <span style={{ fontSize: '13px', color: 'var(--text-muted)' }}>{order.distance_km} km</span>
                 </div>
               </div>

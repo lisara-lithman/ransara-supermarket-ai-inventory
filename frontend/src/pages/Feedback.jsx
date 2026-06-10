@@ -1,5 +1,6 @@
-import React, { useEffect, useState } from 'react';
-import { MessageSquare, Send, CheckCircle, Star, Pencil, Trash2 } from 'lucide-react';
+import React, { useState, useEffect } from 'react';
+import { Star, Send, CheckCircle, MessageSquare, Pencil, Trash2 } from 'lucide-react';
+import api from '../api';
 
 function StarRating({ value, onChange, readOnly = false }) {
   return (
@@ -23,7 +24,6 @@ function StarRating({ value, onChange, readOnly = false }) {
 }
 
 export default function Feedback() {
-  const token = localStorage.getItem('token');
   const [eligibleProducts, setEligibleProducts] = useState([]);
   const [myFeedbacks, setMyFeedbacks] = useState([]);
   const [selectedProductIds, setSelectedProductIds] = useState([]);
@@ -51,10 +51,8 @@ export default function Feedback() {
   const fetchEligibleProducts = async () => {
     setLoadingEligible(true);
     try {
-      const res = await fetch('http://localhost:8000/feedback/eligible-products', {
-        headers: { Authorization: `Bearer ${token}` }
-      });
-      const data = await res.json();
+      const res = await api.get('/feedback/eligible-products', { skipGlobal403: true });
+      const data = res.data;
       setEligibleProducts(Array.isArray(data) ? data : []);
     } catch {
       setEligibleProducts([]);
@@ -66,11 +64,8 @@ export default function Feedback() {
   const fetchAllFeedbacks = async () => {
   setLoadingAll(true);
   try {
-    const res = await fetch('http://localhost:8000/feedback/', {
-      headers: { Authorization: `Bearer ${token}` }
-    });
-
-    const data = await res.json();
+    const res = await api.get('/feedback/', { skipGlobal403: true });
+    const data = res.data;
     setAllFeedbacks(Array.isArray(data) ? data : []);
   } catch {
     setAllFeedbacks([]);
@@ -82,10 +77,8 @@ export default function Feedback() {
   const fetchMyFeedbacks = async () => {
     setLoadingMine(true);
     try {
-      const res = await fetch('http://localhost:8000/feedback/my', {
-        headers: { Authorization: `Bearer ${token}` }
-      });
-      const data = await res.json();
+      const res = await api.get('/feedback/my', { skipGlobal403: true });
+      const data = res.data;
       setMyFeedbacks(Array.isArray(data) ? data : []);
     } catch {
       setMyFeedbacks([]);
@@ -130,21 +123,14 @@ export default function Feedback() {
     }
 
     try {
-      const res = await fetch(`http://localhost:8000/feedback/${feedbackId}`, {
-        method: 'PUT',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`
-        },
-        body: JSON.stringify({
-          message: editMessage,
-          rating: editRating
-        })
+      const res = await api.put(`/feedback/${feedbackId}`, {
+        message: editMessage,
+        rating: editRating
       });
 
-      const data = await res.json();
+      const data = res.data;
 
-      if (!res.ok) {
+      if (res.status >= 300) {
         setError(data.detail || 'Failed to update feedback');
         return;
       }
@@ -165,14 +151,11 @@ export default function Feedback() {
     if (!confirmed) return;
 
     try {
-      const res = await fetch(`http://localhost:8000/feedback/${feedbackId}`, {
-        method: 'DELETE',
-        headers: { Authorization: `Bearer ${token}` }
-      });
+      const res = await api.delete(`/feedback/${feedbackId}`);
 
-      const data = await res.json();
+      const data = res.data;
 
-      if (!res.ok) {
+      if (res.status >= 300) {
         setError(data.detail || 'Failed to delete feedback');
         return;
       }
@@ -209,23 +192,16 @@ export default function Feedback() {
     setSubmitting(true);
 
     try {
-      const res = await fetch('http://localhost:8000/feedback/submit', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`
-        },
-        body: JSON.stringify({
-          message,
-          rating,
-          product_ids: selectedProductIds
-        })
+      const res = await api.post('/feedback/submit', {
+        message,
+        rating,
+        product_ids: selectedProductIds
       });
       fetchAllFeedbacks();
 
-      const data = await res.json();
+      const data = res.data;
 
-      if (!res.ok) {
+      if (res.status >= 300) {
         setError(data.detail || 'Failed to submit feedback');
       } else {
         setSuccess(true);

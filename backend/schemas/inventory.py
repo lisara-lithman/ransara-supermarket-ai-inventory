@@ -1,11 +1,11 @@
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from typing import Optional, List
 from datetime import datetime
 
 class CategoryBase(BaseModel):
     name: str
     description: Optional[str] = None
-    discount_percentage: float = 0.0
+    discount_percentage: float = Field(default=0.0, ge=0.0, le=100.0)
 
 class CategoryCreate(CategoryBase):
     pass
@@ -19,6 +19,7 @@ class ProductBase(BaseModel):
     keywords: Optional[str] = None
     supplier_id: int
     category_ids: List[int] = []
+    low_stock_threshold: Optional[float] = Field(default=10.0, ge=0.0)
 
 class ProductCreate(ProductBase):
     pass
@@ -30,15 +31,16 @@ class KeywordRequest(BaseModel):
 class StockBatchCreate(BaseModel):
     product_id: int
     batch_number: Optional[str] = None
-    buying_price: float
-    retail_price: float
-    current_quantity: float
-    unit_weight_kg: Optional[float] = None
+    buying_price: float = Field(..., ge=0.0)
+    retail_price: float = Field(..., ge=0.0)
+    current_quantity: float = Field(..., ge=0.0)
+    unit_weight_kg: Optional[float] = Field(default=None, ge=0.0)
     manufacture_date: Optional[datetime] = None
     expiry_date: Optional[datetime] = None
     image_url: Optional[str] = None
 
 class StockBatchUpdate(BaseModel):
-    buying_price: Optional[float] = None
-    retail_price: Optional[float] = None
-    current_quantity: Optional[float] = None
+    buying_price: Optional[float] = Field(default=None, ge=0.0)
+    retail_price: Optional[float] = Field(default=None, ge=0.0)
+    current_quantity: Optional[float] = Field(default=None, ge=0.0)
+    reason: Optional[str] = None

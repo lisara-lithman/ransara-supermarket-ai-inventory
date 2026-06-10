@@ -1,36 +1,40 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Plus, Edit, Trash2, Search, Building2, Phone, Mail, User, X } from 'lucide-react';
+import { Building2, Plus, Edit2 as Edit, Trash2, Search, Phone, Mail, MapPin, X, Check } from 'lucide-react';
+import api from '../api';
 
 function SupplierModal({ onClose, onSaved, initial = null }) {
   const isEdit = !!initial;
   const [form, setForm] = useState(initial || { name: '', contact_email: '', contact_phone: '', contact_person: '', address: '', payment_terms: '' });
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
-  const token = localStorage.getItem('token');
-
   const handle = (e) => setForm(f => ({ ...f, [e.target.name]: e.target.value }));
 
   const submit = async (e) => {
     e.preventDefault();
     if (!form.name.trim()) { setError('Supplier name is required'); return; }
-    if (form.contact_phone && !/^(\d{10}|\+\d{10,15})$/.test(form.contact_phone)) {
-        setError('Phone number must be exactly 10 digits or international format (e.g. +94...)');
+    if (form.contact_phone && !/^(\d{10}|\+\d{10,15})$/.test(form.contact_phone.replace(/[\s\-]/g, ''))) {
+        setError('Phone number must be exactly 10 digits or international format (e.g. +94711234567)');
+        return;
+    }
+    if (form.contact_email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.contact_email.trim())) {
+        setError('Please enter a valid email address');
         return;
     }
     setSaving(true);
     try {
-      const url = isEdit ? `http://localhost:8000/suppliers/${initial.id}` : 'http://localhost:8000/suppliers/';
-      const method = isEdit ? 'PUT' : 'POST';
-      const res = await fetch(url, {
-        method,
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-        body: JSON.stringify(form),
-      });
-      if (res.ok) { onSaved(); onClose(); }
-      else { const err = await res.json(); setError(err.detail || 'Save failed'); }
-    } catch { setError('Network error'); }
-    finally { setSaving(false); }
+      if (isEdit) {
+        await api.put(`/suppliers/${initial.id}`, form);
+      } else {
+        await api.post('/suppliers/', form);
+      }
+      onSaved();
+      onClose();
+    } catch (err) {
+      setError(err.response?.data?.detail || 'Save failed');
+    } finally {
+      setSaving(false);
+    }
   };
 
   const inputStyle = { width: '100%', padding: '10px 14px', border: '1.5px solid var(--border-light)', borderRadius: '8px', fontSize: '14px', color: 'var(--text-main)', backgroundColor: '#fafafa', fontFamily: 'inherit', outline: 'none', boxSizing: 'border-box' };
@@ -99,19 +103,18 @@ function AdminSuppliers() {
   const navigate = useNavigate();
 
   const fetchSuppliers = async () => {
-    const token = localStorage.getItem('token');
-    if (!token) return navigate('/login');
     try {
-      const res = await fetch('http://localhost:8000/suppliers/', { headers: { Authorization: `Bearer ${token}` } });
-      if (res.ok) setSuppliers(await res.json());
+      const res = await api.get('/suppliers/');
+      setSuppliers(res.data);
     } catch (e) { console.error(e); }
   };
 
   const handleDelete = async (id) => {
     if (!window.confirm('Delete this supplier?')) return;
-    const token = localStorage.getItem('token');
-    await fetch(`http://localhost:8000/suppliers/${id}`, { method: 'DELETE', headers: { Authorization: `Bearer ${token}` } });
-    setSuppliers(prev => prev.filter(s => s.id !== id));
+    try {
+      await api.delete(`/suppliers/${id}`);
+      setSuppliers(prev => prev.filter(s => s.id !== id));
+    } catch (e) { console.error(e); }
   };
 
   useEffect(() => { fetchSuppliers(); }, []);

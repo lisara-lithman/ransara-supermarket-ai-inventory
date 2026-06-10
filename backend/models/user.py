@@ -18,6 +18,7 @@ class User(Base):
     is_active = Column(Boolean, default=True)
     is_deleted = Column(Boolean, default=False)
     last_login = Column(DateTime(timezone=True))
+    notifications_read_at = Column(DateTime(timezone=True), nullable=True)  # timestamp of last "mark all read"
     
     # Merged Profile fields
     title = Column(String(10)) 
@@ -40,9 +41,10 @@ class Driver(Base):
     assigned_city = Column(String(100)) 
     is_available = Column(Boolean, default=True)
     
-    # NEW: Performance metrics (Required for the frontend)
+    # Performance metrics
     rating = Column(Float, default=5.0) 
     total_deliveries = Column(Integer, default=0)
+    rating_count = Column(Integer, default=0)  # Separate count for weighted rating average
     
     user = relationship("User", back_populates="driver_profile")
 
